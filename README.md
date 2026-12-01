@@ -74,3 +74,9 @@ The cleaned dataset also includes two binary travel-period indicators:
 - **is_year_end_period:** 1 from December 20 through December 31, inclusive; 0 otherwise, covering Christmas and the lead-up to New Year's Day within the study period.
 
 Both indicators use the original flight date (FlightDate). These predefined travel windows are available before departure and serve as candidate predictors across the cancellation, delay, and taxi-time analyses. Their predictive value will be assessed during modeling.
+
+### 要点
+
+- 集合的切分方式统一
+- AA对应的达拉斯国际机场
+- 显著性分析之后 后续特征筛选
