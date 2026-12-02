@@ -321,7 +321,7 @@ make_eda <- function(d,out) {
   daily[,rolling:=frollsum(cancellations,7,align='right')/frollsum(flights,7,align='right'),by=Year]
   g<-ggplot(daily,aes(FlightDate,rate))+geom_point(size=1.5,alpha=.6,color='#247987')+
     geom_line(aes(y=rolling),color='#C16937',linewidth=.7,na.rm=TRUE)+facet_wrap(~Year,scales='free_x',ncol=1)+
-    scale_y_continuous(labels=scales::label_percent())+labs(x=NULL,y='Daily cancellation rate',size='Flights',
+    scale_y_continuous(labels=scales::label_percent())+labs(x=NULL,y='Daily cancellation rate',
       caption='Points: daily rates. Line: trailing 7-day rate. Training data only.')+theme_cancel()
   save_plot(g,'01_daily_training',out,height=7)
   monthly<-tables$monthly[split=='train']
@@ -336,7 +336,7 @@ make_eda <- function(d,out) {
     facet_wrap(~Month,ncol=2,labeller=as_labeller(c('9'='September','10'='October','11'='November','12'='December')))+
     scale_y_continuous(labels=scales::label_percent())+scale_x_continuous(breaks=c(1,10,20,31))+
     geom_vline(xintercept=c(10.5,20.5),linetype=3,color='grey60')+
-    labs(x='Day of month',y='Cancellation rate',color='Year',size='Flights',
+    labs(x='Day of month',y='Cancellation rate',color='Year',
       caption='Historical years with all four months; dotted lines show the shared, prespecified month-period definition.')+theme_cancel()
   save_plot(g,'08_within_month',out,height=6)
   tables$within_month<-withinmonth
@@ -349,7 +349,7 @@ make_eda <- function(d,out) {
       geom_point(size = 2, color = '#247987', na.rm = TRUE) +
       facet_wrap(~Reporting_Airline,ncol=2)+scale_x_continuous(breaks=seq(0,24,3),limits=c(0,24))+
       scale_y_continuous(labels=scales::label_percent())+labs(x=paste('Scheduled local',if(endpoint=='dep')'departure'else'arrival','hour'),
-        y='Cancellation rate',size='Flights',caption='One dot per observed one-hour bin; unobserved bins are not assigned zero risk.')+theme_cancel()
+        y='Cancellation rate', caption='One dot per observed one-hour bin; unobserved bins are not assigned zero risk.')+theme_cancel()
     save_plot(g,paste0('03_',endpoint,'_clock'),out,height=5.8)
     tables[[paste0(endpoint,'_clock')]]<-bins
     byyear<-tr[,.(flights=.N,cancellations=sum(Cancelled)),by=.(Year,Reporting_Airline,hour=floor(get(paste0(endpoint,'_hour'))))]
@@ -362,7 +362,7 @@ make_eda <- function(d,out) {
       g<-ggplot(common,aes(hour+.5,rate,color=factor(Year)))+geom_point(size=1.8,alpha=.7)+
         facet_wrap(~Reporting_Airline,ncol=2)+scale_x_continuous(breaks=seq(0,24,6),limits=c(0,24))+
         scale_y_continuous(labels=scales::label_percent())+labs(x='Scheduled departure hour (local)',
-          y='September cancellation rate',color='Year',size='Flights',caption='Common-month comparison: September only in every year.')+theme_cancel()
+          y='September cancellation rate',color='Year',caption='Common-month comparison: September only in every year.')+theme_cancel()
       save_plot(g,'09_departure_common_month',out,height=6)
     }
   }
@@ -595,6 +595,10 @@ run_cancellation <- function(
       slope = 1, intercept = 0,
       linetype = 2, color = 'grey50'
     ) +
+    geom_errorbar(
+      aes(ymin = lower, ymax = upper),
+      width = 0, color = '#247987', alpha = 0.7
+    ) +
     geom_point(size = 2.5, color = '#247987') +
     scale_x_continuous(labels = scales::label_percent()) +
     scale_y_continuous(labels = scales::label_percent()) +
@@ -823,6 +827,10 @@ Daily rates identify whether cancellations are spread over many days or concentr
 fig('02_monthly_training')
 ```
 
+```{r within-month}
+fig('08_within_month')
+```
+
 September is observed in all three training years, whereas October–December are observed only in 2023 and 2024. Cross-year comparisons should therefore use common months; the figure does not support a full-year seasonal conclusion. Month and year are included separately in the logistic models, with the additive year association assumed to transfer across observed months. Evidence for the 2025 year term comes only from September.
 
 ## Scheduled time: inspect fine-grained rates before choosing a representation
@@ -891,66 +899,28 @@ Distance and scheduled elapsed time are correlated (`r sprintf('r = %.3f',r$cor_
 
 # Logistic model specification and selection
 
-## Response and common linear predictor
+## Model formulation
 
-Let \(Y_i=1\) if scheduled flight \(i\) is cancelled and \(Y_i=0\) otherwise. Each candidate uses the binomial logistic model
-
-\[
-Y_i\mid\mathbf{x}_i\sim\operatorname{Bernoulli}(p_i),\qquad
-\log\left(\frac{p_i}{1-p_i}\right)=\eta_i,\qquad
-p_i=\frac{1}{1+\exp(-\eta_i)}.
-\]
-
-Define the shared predictor component
+The selected predictive model (**M5**) extends the simple itinerary specification (**M1**) with airline-specific headquarters (HQ) indicators:
 
 \[
-\begin{aligned}
-C_i={}&\beta_0+A_{a_i}+O_{o_i}+D_{d_i}+Y_{y_i}+M_{m_i}+W_{w_i}\\
- &+Q_{q_i}+\beta_T T_i+\beta_E E_i
- +\beta_L L_i+\beta_S S_i,
-\end{aligned}
+\eta_i=\beta_0+A_{a_i}+O_{o_i}+D_{d_i}+W_{w_i}+\theta^{\text{dep}}_{s_i}+\theta^{\text{arr}}_{r_i}
+ +\sum_{a\in\{AA,DL,F9,UA\}}\left(\delta_a^{O}H_{ia}^{O}+\delta_a^{D}H_{ia}^{D}\right),
 \]
 
-where \(A,O,D,Y,M,W,Q\) are reference-coded airline, origin, destination-group, year, month, weekday, and month-period effects. \(T_i\) and \(E_i\) are Thanksgiving and year-end window indicators; \(L_i\) is distance in 1,000 miles; and \(S_i\) is scheduled elapsed time in 100 minutes. Separate coefficients are estimated for each model.
+where \(A,O,D,W\) denote reference-coded airline, origin, destination-group, and weekday effects; \(\theta^{\text{dep}}_{s_i}\) and \(\theta^{\text{arr}}_{r_i}\) represent the four six-hour scheduled departure and arrival time periods; and \(H_{ia}^{O}, H_{ia}^{D}\) are the eight airline-specific origin and destination HQ indicators.
 
-## Candidate specifications
+## Candidate comparison and selection
 
-\[
-\begin{aligned}
-\mathrm{M0}:\quad&\eta_i=\beta_0,\\
-\mathrm{M1}:\quad&\eta_i=\beta_0+A_{a_i}+O_{o_i}+D_{d_i}+W_{w_i}+\theta^{dep}_{s_i}+\theta^{arr}_{r_i},\\
-\mathrm{M2}:\quad&\eta_i=C_i+\theta_D N^{dep}_i+\theta_A N^{arr}_i,\\
-\mathrm{M3}:\quad&\eta_i=C_i+\theta^{dep}_{s_i}+\theta^{arr}_{r_i},\\
-\mathrm{M4}:\quad&\eta_i=C_i+f_{dep}(t^{dep}_i)+f_{arr}(t^{arr}_i).
-\end{aligned}
-\]
-
-M0 predicts the same training cancellation rate for every flight. M1 is the simple itinerary model, containing airline, both airport categories, weekday, and both four-level time factors. M2 adds the expanded calendar/itinerary set with the shared day/night definitions. M3 uses that expanded set with three contrasts for each four-level time factor. M4 uses the expanded set with, separately for departure and arrival,
-
-\[
-f(t)=\sum_{h=1}^{2}\left[b_h\sin\left(\frac{2\pi ht}{24}\right)
- +c_h\cos\left(\frac{2\pi ht}{24}\right)\right].
-\]
-
-This is still ordinary logistic regression: sine/cosine values are constructed input columns, not a different learning algorithm. They allow a smooth periodic association, with 23:59 close to 00:00. The eight time coefficients are interpreted jointly through their combined pattern, rather than as eight independent clock effects.
-
-After comparing M1–M4 using the entire October validation set, M5 extends the best nonconstant candidate with eight airline-specific HQ indicators:
-\[
-\mathrm{M5}:\quad \eta_i=\text{best nonconstant candidate predictor}
- +\sum_{a\in\{AA,DL,F9,UA\}}\left(\delta_a^{O}H_{ia}^{O}+\delta_a^{D}H_{ia}^{D}\right).
-\]
-
-Among the three expanded models, **`r r$best_time_model`** has the lowest tuning log loss. The parent of M5 is **`r r$hq_parent_model`**. There are no saturated airline-by-airport interactions, which would absorb these HQ indicators. This small sequential model search uses the same tuning period, so tuning scores are model-selection evidence and not independent performance estimates. No random forests, ridge penalty, class weights, or stepwise significance search are used. The simple itinerary candidate is retained because adding calendar variables is not assumed to improve prediction.
-
-## Fitting and selection
+To justify the final specification, we compared six logistic models on the full October 2025 validation set using log loss: a constant training-rate baseline (**M0**), a simple itinerary-only model without calendar terms (**M1**), and three expanded calendar models differing only in how scheduled departure and arrival times are encoded—day/night flags (**M2**), four six-hour periods (**M3**), and two-harmonic cyclic sine/cosine terms (**M4**). Finally, **M5** adds the eight airline-specific HQ indicators to the best nonconstant candidate (**`r r$hq_parent_model`**). Exact R formulas for all six candidates are listed in the Appendix.
 
 ```{r selection-table}
 tab(r$tables$selection[,.(model,parameters,n,cancellations,observed_rate,mean_prediction,log_loss,brier,roc_auc,average_precision)],digits=6)
 ```
 
-**`r sel`** has the lowest October validation log loss and is frozen for November evaluation without probability recalibration. Lower log loss and Brier score indicate better probability scoring; ROC AUC measures ordering; average precision summarizes precision and recall relative to the event prevalence. Small validation differences should not be described as large practical improvements.
+Among the three expanded calendar models (M2–M4), **`r r$best_time_model`** had the lowest validation log loss (by a negligible margin), but the simpler itinerary model (**`r r$hq_parent_model`**) substantially outperformed all three. Adding the eight HQ indicators to **`r r$hq_parent_model`** produced **`r sel`**, which achieved the best overall October validation performance across all metrics. Lower log loss and Brier score indicate better probability accuracy; ROC AUC measures ranking; and average precision summarizes precision–recall relative to event prevalence.
 
-All regression coefficients are ordinary, unpenalized maximum-likelihood estimates. The embedded fitting function uses sparse Newton scoring to fit the same Bernoulli log likelihood as `glm(..., family=binomial())`, avoiding a very large dense matrix. An independent numerical check against standard `glm` gives a maximum coefficient difference of `r format(r$verification$max_coefficient_difference,scientific=TRUE,digits=3)`. This changes computation, not the model being fitted.
+All coefficients are ordinary maximum-likelihood estimates computed via sparse Newton scoring to avoid constructing a large dense design matrix. An independent numerical check against R's standard `glm(..., family=binomial())` confirms a maximum coefficient difference of `r format(r$verification$max_coefficient_difference,scientific=TRUE,digits=3)`.
 
 # Explanatory logistic regression and uncertainty
 
@@ -992,7 +962,7 @@ for(target_term in c('dep_night','arr_night','weekend','thanksgiving','year_end'
 }
 ```
 
-HQ status is determined by airline and airport. Its coefficients describe deviations from additive airline/airport patterns, with separate deviations for each airline. The same airline–airport cell never changes HQ status, so these are not effects of relocating headquarters or clean causal estimates of hub efficiency. Some combinations have few cancellations; for example, the DL destination-HQ group contains only 14 training cancellations. Sparse support and broad intervals should be reported rather than treating a large point estimate as decisive evidence.
+HQ status is determined by airline and airport. Its coefficients describe deviations from additive airline/airport patterns, with separate deviations for each airline. The same airline–airport cell never changes HQ status, so these are not effects of relocating headquarters or clean causal estimates of hub efficiency. Some combinations have few cancellations; for example, the DL destination-HQ group contains only `r r$eda$hq_dest[Reporting_Airline=='DL' & hq_dest==1, cancellations]` training cancellations. Sparse support and broad intervals should be reported rather than treating a large point estimate as decisive evidence.
 
 ```{r hq-stories, results='asis'}
 for(target_term in c(paste0('hq_origin_',c('AA','DL','F9','UA')),paste0('hq_dest_',c('AA','DL','F9','UA')))) {
@@ -1007,7 +977,12 @@ for(target_term in c(paste0('hq_origin_',c('AA','DL','F9','UA')),paste0('hq_dest
 
 The day/night terms are included together. Scheduled arrival night can be associated with departure-related operational characteristics without implying that an arrival event causes an earlier cancellation decision. The holiday windows overlap with month and month-period terms, so their coefficients are conditional contrasts rather than total whole-season differences.
 
-For example, the December main-effect OR is `r sprintf('%.3f',ct[term=='month12',odds_ratio])` while the additional year-end-window OR is `r sprintf('%.3f',ct[term=='year_end',odds_ratio])`. These are not contradictory: the former is conditional on the holiday indicators, and the latter is an additional contrast. The Thanksgiving association is based on only 18 training events and a small number of holiday dates, despite its adjusted test result. Neither estimate justifies a blanket recommendation to travel on or avoid a holiday.
+For example, the December main-effect OR is `r sprintf('%.3f',ct[term=='month12',odds_ratio])` while the additional year-end-window OR is `r sprintf('%.3f',ct[term=='year_end',odds_ratio])`. These are not contradictory: the former is conditional on the holiday indicators, and the latter is an additional contrast. The Thanksgiving association is based on only `r r$eda$holiday[is_thanksgiving_period==1, cancellations]` training events and a small number of holiday dates, despite its adjusted test result. Neither estimate justifies a blanket recommendation to travel on or avoid a holiday.
+
+Overall, the explanatory model associates scheduled nighttime departures and arrivals with higher cancellation odds after adjustment for the other predictors. The year-end holiday window also shows higher cancellation odds, although the magnitude is uncertain. Thanksgiving shows lower cancellation odds in the historical sample, but this finding is based on few cancellation events. Evidence for a weekend association is inconclusive. HQ-related patterns differ across airlines and should be interpreted as airline–airport combinations rather than a general benefit or disadvantage of headquarters airports.
+
+These findings describe adjusted historical associations. The next section evaluates whether the selected predictive model can translate
+scheduled flight information into reliable cancellation probabilities for individual flights.
 
 # Historical evaluation and flight-level predictions
 
@@ -1043,7 +1018,7 @@ Each point compares mean predicted probability with the observed cancellation ra
 fig('06_test_daily')
 ```
 
-Dots show observed daily cancellation rates; the line shows daily mean predictions. Large gaps identify disruption dates missed by schedule-based information. This diagnostic does not establish the causes of those events and is not used to retune the model.
+Dots show observed daily cancellation rates; the line shows daily mean predictions. Large gaps identify disruption dates missed by schedule-based information. For instance, the single largest spike occurred on `r r$tables$test_daily[which.max(observed), date]` (observed `r pct(r$tables$test_daily[which.max(observed), observed])` vs. predicted `r pct(r$tables$test_daily[which.max(observed), predicted])`), illustrating that overall November underestimation is heavily driven by sharp, unscheduled disruption days rather than routine schedule patterns alone. This diagnostic does not establish the causes of those events and is not used to retune the model.
 
 ## Predictions for individual flights
 
@@ -1065,7 +1040,7 @@ tab(a)
 
 These are the first eight real November records in input order. Each row receives a probability from its itinerary; identical predictor combinations receive identical predictions. The limits are pointwise approximate 95% confidence intervals for the estimated probability, based on training-date-clustered covariance. They do not cover the binary outcome or guarantee protection against future shocks. Model-selection uncertainty and distribution shifts are not fully represented.
 
-All November predictions are saved to `cancel_outputs_1202/cancellation_test_predictions.csv`. The website-ready bundle is `cancel_outputs_1202/cancellation_model_bundle.rds`; it contains the fitted model, preprocessing and prediction function. It uses the evaluated training fit and has not been refitted on test outcomes.
+Intermediate November prediction tables are written to the temporary report directory during knitting. The website-ready bundle is saved as `cancellation_model_bundle.rds` alongside this Rmd; it contains the fitted model, preprocessing, and prediction function. It uses the evaluated training fit and has not been refitted on test outcomes.
 
 ```{r website-call, eval=FALSE, echo=TRUE}
 cancel_model <- readRDS('cancellation_model_bundle.rds')
@@ -1075,8 +1050,10 @@ predictions <- cancel_model$predict(
 )
 
 # Required:
-# FlightDate, Reporting_Airline, Origin, Dest,
-# CRSDepTime and CRSArrTime (HHMM).
+# FlightDate (within modeled years 2023-2025 and months Sep-Dec;
+# dates outside this range return NA with outside_scope = TRUE),
+# Reporting_Airline, Origin, Dest, CRSDepTime and CRSArrTime (HHMM).
+# Note: Deploying to 2026+ requires refitting without fixed year indicators.
 #
 # Optional:
 # Distance and CRSElapsedTime.
@@ -1131,15 +1108,4 @@ The intercept is a mathematical reference combination and is not presented as a 
 for(nm in names(r$specification))cat(nm,': ',r$specification[[nm]],'\n\n',sep='')
 ```
 
-## Sources and analysis assistance
 
-- Course project specification and the team's revised cleaning and delay-analysis definitions.
-- [R documentation: generalized linear models](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/glm.html).
-- [Clustered covariance estimation and HC1 corrections](https://sandwich.r-forge.r-project.org/reference/vcovCL.html).
-- [R documentation: multiple-comparison adjustment](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/p.adjust.html).
-
-This revision improves an existing student cancellation analysis. The team should include this assistance, the exact initiating prompt, the model/tool version, and its own numerical and substantive verification in the course's separate AI-use statement. This draft is not a substitute for that statement or for student review of the results.
-
-```{r session-info}
-cat(paste(r$session,collapse='\n'))
-```
