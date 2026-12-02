@@ -2995,10 +2995,11 @@ Thanksgiving events limit holiday-specific conclusions.</p>
 <div id="diagnostics-and-reproducibility" class="section level1" number="8">
 <h1><span class="header-section-number">8</span> Diagnostics and
 reproducibility</h1>
-<p>All analysis code is contained in this Rmd. Figures, tables and the
-website-ready model bundle are saved under
-<code>cancel_outputs_1202</code>. The HTML embeds its figures; the
-website reads the saved model without rerunning training.</p>
+<p>All analysis code is contained in this Rmd. Intermediate figures and
+tables are generated in a temporary directory, and the HTML embeds its
+figures. The website-ready model is saved as
+<code>cancellation_model_bundle.rds</code> alongside this Rmd and can
+generate predictions without rerunning training.</p>
 <p>The reported probability uncertainty is a pointwise approximation for
 the estimated cancellation probability. It is not a continuous
 prediction interval for the binary outcome or protection against an

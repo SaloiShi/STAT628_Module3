@@ -693,11 +693,11 @@ run_cancellation <- function(
 
   saveRDS(
     bundle,
-    file.path(out, 'cancellation_model_bundle.rds')
+    'cancellation_model_bundle.rds'
   )
 
   reloaded <- readRDS(
-    file.path(out, 'cancellation_model_bundle.rds')
+    'cancellation_model_bundle.rds'
   )
 
   stopifnot(isTRUE(all.equal(
@@ -752,7 +752,7 @@ run_cancellation <- function(
 data_file <- Sys.getenv(
   'CANCEL_DATA_FILE', params$data_file
 )
-out <- 'cancel_outputs_1202'
+out <- tempfile('cancel_report_')
 r <- run_cancellation(data_file, out)
 
 tab <- function(x, digits = 3) {
@@ -1099,7 +1099,7 @@ The model uses scheduled itineraries and calendar information. It does not obser
 
 # Diagnostics and reproducibility
 
-All analysis code is contained in this Rmd. Figures, tables and the website-ready model bundle are saved under `cancel_outputs_1202`. The HTML embeds its figures; the website reads the saved model without rerunning training.
+All analysis code is contained in this Rmd. Intermediate figures and tables are generated in a temporary directory, and the HTML embeds its figures. The website-ready model is saved as `cancellation_model_bundle.rds` alongside this Rmd and can generate predictions without rerunning training.
 
 The reported probability uncertainty is a pointwise approximation for the estimated cancellation probability. It is not a continuous prediction interval for the binary outcome or protection against an unobserved future shock. Checks using actual November schedules confirm that removing outcome and post-flight columns does not change predictions and that model saving/reloading preserves outputs. No fictional December schedules or outcomes are generated.
 
