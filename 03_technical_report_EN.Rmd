@@ -1,0 +1,400 @@
+---
+title: "Flight Delay Prediction and Shiny Integration"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    number_sections: true
+    toc: false
+    keep_tex: true
+  html_document:
+    number_sections: true
+    toc: true
+    toc_float: true
+    self_contained: true
+documentclass: article
+fontsize: 11pt
+geometry: margin=0.85in
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \linespread{1.02}
+  - \raggedbottom
+  - \setlength{\emergencystretch}{3em}
+  - \AtBeginDocument{\pagestyle{plain}}
+params:
+  delay_dir: "delay_timebands_outputs"
+---
+
+```{r tr-setup, include=FALSE}
+knitr::opts_chunk$set(echo=FALSE,message=FALSE,warning=FALSE,
+  fig.align="center",fig.pos="htbp",out.width="100%",fig.width=8,fig.height=4.5)
+source("R/delay_timebands_analysis.R")
+source("R/delay_timebands_report.R")
+source("R/delay_technical_report_assets.R")
+check_packages()
+library(data.table)
+tr_delay<-params$delay_dir
+tr_language<-"en"
+build_delay_report_assets("technical_report_assets")
+build_adjusted_delay_figure("technical_report_assets",tr_delay)
+tr_read<-function(name)fread(file.path(tr_delay,"tables",name))
+tr_label<-function(x)ifelse(x=="DepDelay","Departure","Arrival")
+tr_table<-function(x,digits=2)minutes_table(x,digits=digits)
+tr_fig<-function(name)knitr::include_graphics(file.path(tr_delay,"figures",name))
+tr_models<-setNames(lapply(c("DepDelay","ArrDelay"),function(t)
+ readRDS(file.path(tr_delay,"models",paste0(t,"_minutes.rds")))),c("DepDelay","ArrDelay"))
+tr_da<-readRDS("flight_reliability_app/data/december_source_audit.rds")
+stopifnot(all(vapply(tr_models,function(b)b$point_choice=="linear",logical(1))),
+ tr_da$schedule_rows==113828L,!tr_da$outcomes_read,
+ !tr_da$outcome_filter_applied,!tr_da$model_refit)
+```
+
+# Scope, outcomes, and variable definitions
+
+This analysis estimates departure and arrival delay in signed minutes and implements flight-level prediction in a Shiny application. The intended use is comparison of scheduled direct flights for a specified date, airline, origin city, and destination city. Negative delay denotes an early departure or arrival.
+
+The historical study population contains American Airlines (AA), Delta Air Lines (DL), Frontier Airlines (F9), and United Airlines (UA), departing from ten selected metropolitan origin markets represented by 13 airports. All destination airports are retained. Origin-market selection was based on full-period record counts after excluding diversions; historical evaluation is conditional on this fixed scope. The response variables are
+
+$$
+Y_i^D=\mathrm{DepDelay}_i,\qquad
+Y_i^A=\mathrm{ArrDelay}_i.
+$$
+
+Analysis includes operated, non-diverted flights with the corresponding observed delay. No delay truncation or conversion to a binary late-flight indicator is applied. All predictive covariates are available from scheduled information or fixed metadata before departure.
+
+**Table 1. Variable groups and operational definitions.**
+
+|Group|Definition and coding|
+|:--|:--|
+|Outcomes|Departure delay and arrival delay in signed minutes.|
+|Airline and airports|Reporting carrier, origin airport, destination airport. City-market identifiers consolidate airports only for the search interface.|
+|Calendar|Year, month, day of month, weekday/weekend, and early (days 1-10), middle (11-20), or late (21-end) month.|
+|Scheduled clocks|Origin-local departure and destination-local arrival times; HHMM converted to fractional hours. The existing model convention maps 2400 to hour 0.|
+|Delay time bands|Departure: [00,09), [09,14), [14,24). Arrival: [00,03), [03,16), [16,24). Boundaries are selected within the training period.|
+|Travel windows|Thanksgiving: the fourth Thursday of November plus/minus three days, inclusive. Year-end: December 20-31. Calendar flags use the original departure date.|
+|Flight characteristics|Scheduled elapsed minutes and airport-pair distance in miles; airport elevations are candidate metadata.|
+|Own-HQ indicators|Airline-specific matching to AA: DFW/DAL; DL: ATL; F9: DEN; UA: ORD/MDW. Origin and destination are evaluated separately.|
+|Excluded information|Actual timestamps, observed departure delay as an arrival predictor, taxi times, AirTime, realized flight status, and recorded causes of disruption.|
+
+HQ denotes the reporting airline's own headquarters metropolitan region, not every operational hub. It is a fixed analytical definition. The sample contains no AA-DAL records, so including DAL in AA's metropolitan definition does not change the observed AA indicator.
+
+## Chronological design and estimation samples
+
+Training comprises September-December 2023 and 2024 plus September 2025. October 2025 is the validation month, and November 2025 is the historical test month. Delay models use October 1-20 for selection and October 21-31 for independent interval calibration. November outcomes are excluded from fitting, selection, and recalibration.
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 2. Delay estimation samples by chronological stage.}\par\smallskip
+
+```{r tr-splits}
+a<-tr_read("DepDelay_sample_counts.csv")
+labels<-c(train="Training",October_01_20_tuning="October 1-20: tuning",
+ October_21_31_calibration="October 21-31: calibration",November_test="November: test")
+tr_table(data.table(Stage=unname(labels[a$subset]),Available=a$available,Used=a$used),digits=0)
+```
+
+\end{minipage}
+
+All descriptive delay summaries use the 997,659 eligible training flights. Each delay model is fitted on the same fixed-seed design of 100,000 eligible training records, with 50,000 of 79,925 available October 1-20 records used for tuning. All 42,268 eligible October 21-31 records calibrate intervals, and all 112,356 eligible November records evaluate delay performance. Preprocessing statistics and category pooling are learned from the fitting data only.
+
+# Descriptive statistics
+
+## Signed delay distributions and airline composition
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 3. Delay distributions in the eligible training population (minutes).}\par\smallskip
+
+```{r tr-overall}
+a<-tr_read("overall_minutes.csv")
+tr_table(a[,.(Outcome=tr_label(outcome),N=n,Mean=mean,Median=median,SD=sd,`5th percentile`=p05,`95th percentile`=p95)])
+```
+
+\end{minipage}
+
+Departure delay has a mean of 8.63 minutes but a median of -2 minutes; arrival delay has a mean of 1.95 minutes and a median of -8 minutes. Positive means alongside negative medians indicate that the long right tail materially affects average disruption. The standard deviations, 44.93 and 46.83 minutes, are much larger than the differences between most schedule groups. This motivates keeping extreme outcomes in estimation and reporting prediction intervals alongside mean predictions.
+
+```{r tr-distribution, fig.cap="Training distributions of signed departure and arrival delay. The histogram uses a fixed-seed sample of outcome-flight records and is visually restricted to the central range; negative and extreme outcomes remain in all summaries and fitted models.", out.width="95%"}
+tr_fig("01_signed_delays.png")
+```
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 4. Airline-level mean signed delay in the training population.}\par\smallskip
+
+```{r tr-airline}
+a<-tr_read("airline_minutes.csv")
+b<-dcast(a,Reporting_Airline~outcome,value.var="mean")
+setnames(b,c("Reporting_Airline","ArrDelay","DepDelay"),c("Airline","Arrival mean (min)","Departure mean (min)"))
+tr_table(b[,.(Airline,`Departure mean (min)`,`Arrival mean (min)`)])
+```
+
+\end{minipage}
+
+DL has the lowest mean departure and arrival delays (5.34 and -2.14 minutes), whereas F9 has the highest (15.47 and 11.19 minutes). These comparisons describe the observed airline, route, airport, and schedule mix; they do not isolate differences in management efficiency.
+
+## Calendar patterns
+
+Weekend flights average 9.53 departure-delay minutes versus 8.28 on weekdays; arrival averages are 2.64 versus 1.68 minutes. Late-month flights average 10.18 departure-delay and 3.79 arrival-delay minutes, compared with 7.87 and 0.79 minutes early in the month. The December 20-31 window averages 15.15 departure-delay and 8.09 arrival-delay minutes, versus 8.05 and 1.41 minutes outside the year-end window in the pooled training data. Thanksgiving-window means are slightly lower than means outside that window (7.79 versus 8.68 departure minutes and 1.11 versus 2.00 arrival minutes).
+
+The year-end comparison is a pooled window-versus-outside descriptive comparison, not a controlled within-December holiday effect. Holiday, month, airline, and route composition overlap. Cross-year summaries compare September, the only month observed in all three training years; comparisons across September-December use 2023/2024 only. The available data do not support full-year seasonality conclusions.
+
+# Time-band construction and predictor selection
+
+## Scatterplot evidence and constrained partitioning
+
+Figure 2 plots signed delay against scheduled local clock time. Departure means generally increase from morning through afternoon and evening. For arrival delay, the midnight-to-03:00 mean is elevated, the broad daytime interval is lower, and late-afternoon/evening means increase. Medians remain substantially below means, so the pattern reflects tail behavior as well as typical flights. Scatterplots motivate a coarse, interpretable time encoding, but visual separation alone does not identify a unique optimal boundary.
+
+```{r tr-scatter, fig.cap="Scheduled local clock time and signed delay. Each panel displays 40,000 real training flights sampled with seed 628. Hourly means and medians use all eligible training flights; dashed lines show the frozen boundaries. The vertical view is restricted to -50 to 180 minutes for legibility, without trimming estimation outcomes.", out.width="100%"}
+tr_fig("07_time_scatter_zoom.png")
+```
+
+Boundaries are estimated separately for departure and arrival. Dynamic programming on September-December 2023 minimizes within-band squared error for contiguous integer-hour partitions. Midnight is fixed, each band spans at least two hours and contains at least 1,000 discovery flights, and circular intervals across midnight are not searched. Means estimated in the 2023 bands predict September-December 2024 delays. Complexity is assessed using daily mean squared error, giving dates equal weight.
+
+Among three to six bands, the selected partition is the least complex whose daily error is within one daily standard error of the best candidate. Two bands are retained as a complexity benchmark. The minimum of three is an imposed interpretability resolution, not evidence that the data uniquely identify three groups. Daily standard errors are approximate stability measures and do not adjust serial dependence. All boundary discovery and assessment precede October and November 2025.
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 5. Training-period partition assessment on 2024 flights.}\par\smallskip
+
+```{r tr-partitions}
+a<-tr_read("time_band_selection.csv")
+tr_table(a[,.(Endpoint=endpoint,Bands=k,`Boundaries (hours)`=breaks,`Flight RMSE`=flight_RMSE,Selected=ifelse(selected,"Yes","No"))],digits=3)
+```
+
+\end{minipage}
+
+The retained boundaries are 0/9/14/24 for departure and 0/3/16/24 for arrival. Increasing from three to six bands reduces flight-level RMSE by only 0.008 and 0.015 minutes, respectively. Without the three-band minimum, the one-standard-error rule would select two bands. Thus, finer periods primarily improve description and presentation rather than establish a material accuracy gain.
+
+Sparse overnight support limits interpretation. The arrival intervals 01:00-02:00 and 02:00-03:00 contain 1,726 and 306 eligible training flights, while 03:00-04:00 contains only 52. There are no eligible departures at 02:00-05:00, and only 225 at 01:00-02:00. The 00:00-09:00 departure band is therefore dominated by early-morning traffic rather than balanced overnight coverage.
+
+## Availability, redundancy, and predictive contribution
+
+Predictor selection follows three rules: require availability before departure, remove exact redundancy, and compare candidate specifications using chronological validation. Variables are not removed solely because individual coefficient p-values exceed a threshold. Actual timestamps, delay causes, taxi measures, and realized flight status are excluded to prevent information leakage.
+
+The delay regressions retain airline, origin, destination, weekend, numeric month, year minus 2023, day of month, month phase, both learned bands, both scheduled hours and their 24-hour sine/cosine terms, scheduled elapsed time, distance, the two travel-window indicators, and two own-HQ indicators. Full weekday indicators are omitted because they make the weekend indicator redundant. Airport elevations are omitted from the linear specifications because airport effects absorb fixed airport elevations. Forest candidates may retain these features. Numeric medians, category pooling, factor levels, and removal of constant candidate columns are learned from the training sample.
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 6. Controlled comparison of time encodings in linear delay prediction.}\par\smallskip
+
+```{r tr-encoding}
+a<-tr_read("DepDelay_encoding_comparison.csv")
+b<-tr_read("ArrDelay_encoding_comparison.csv")
+labels<-c(fine_and_clock="Learned bands + clock terms",fine_only="Learned bands only",clock_only="Clock terms only",old_day_night_and_clock="Night/day + clock terms")
+tr_table(data.table(Encoding=unname(labels[a$encoding]),`Departure RMSE`=a$RMSE,
+ `Arrival RMSE`=b$RMSE[match(a$encoding,b$encoding)]),digits=3)
+```
+
+\end{minipage}
+
+This comparison holds the 100,000 fitting flights, other controls, and 50,000 October tuning flights fixed. Learned bands plus clocks attain the lowest errors, but differences from clock-only or night/day-plus-clock models are less than 0.005 minutes. The deployed specification preserves the learned groups and continuous clocks without claiming a meaningful gain from time discretization.
+
+# Model training, selection, and historical performance
+
+## Delay point prediction and uncertainty
+
+The estimand for endpoint $k\in\{D,A\}$ is the conditional mean signed delay among eligible operating flights:
+
+$$
+m_k(x)=E[Y_i^k\mid X_i=x,\ E_i^k=1].
+$$
+
+Here $E_i^k=1$ denotes an operated, non-diverted flight with observed endpoint-specific delay. Candidates comprise a training-mean baseline, ordinary least squares, and regression random forests. Forests use 300 trees, a candidate-variable fraction of 0.5, minimum node sizes of 80 or 160, and matched specifications with or without explicit HQ indicators. Random-forest implementations support mean and quantile predictions [2]. October 1-20 RMSE selects the point model; MAE and average signed error are complementary diagnostics. A median baseline is reported separately in the analysis outputs and does not compete for the conditional-mean target.
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 7. October tuning RMSE for the delay candidates (minutes).}\par\smallskip
+
+```{r tr-delay-validation}
+a<-tr_read("DepDelay_validation_minutes.csv")[selectable==TRUE]
+b<-tr_read("ArrDelay_validation_minutes.csv")[selectable==TRUE]
+labels<-c(training_mean="Training mean",linear="Linear regression",RF_core_calendar_1="Forest: core, node 80",RF_core_calendar_2="Forest: core, node 160",RF_plus_HQ_1="Forest: HQ, node 80",RF_plus_HQ_2="Forest: HQ, node 160")
+tr_table(data.table(Candidate=unname(labels[a$model]),`Departure RMSE`=a$RMSE,
+ `Arrival RMSE`=b$RMSE[match(a$model,b$model)]),digits=3)
+```
+
+\end{minipage}
+
+Linear regression is selected for both endpoints. Mean bias is defined as prediction minus actual delay, so negative values indicate underprediction. Adding HQ flags to matched forest candidates changes tuning RMSE by between -0.0066 and +0.0086 departure minutes and between -0.0154 and -0.0013 arrival minutes. These small, configuration-dependent changes do not establish a substantial incremental predictive benefit from explicit HQ indicators.
+
+For uncertainty, the forest with the lowest tuning RMSE among forest candidates estimates the 5th and 95th conditional quantiles. With $L_i$ and $U_i$ denoting these limits on the independent calibration records, define
+
+$$
+s_i=\max\{L_i-Y_i,\ Y_i-U_i,\ 0\},\qquad
+q=s_{(\lceil(n_{cal}+1)0.90\rceil)}.
+$$
+
+The reported interval is $[\widehat L(x)-q,\widehat U(x)+q]$. This nonnegative expansion is a conservative variant of the split conformalized quantile-regression construction [3]. The interval remains forest-based even when the point estimate is linear and need not be centered on that estimate. The exchangeability conditions underlying nominal conformal coverage are not assured for temporally dependent flight records; empirical future-month coverage is therefore reported rather than assumed.
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 8. November delay evaluation on 112,356 eligible flights per endpoint.}\par\smallskip
+
+```{r tr-delay-test}
+a<-rbindlist(lapply(c("DepDelay","ArrDelay"),function(t){
+ x<-tr_read(paste0(t,"_test_metrics.csv"))[model %in% c("linear","training_mean")]
+ x[,Outcome:=tr_label(t)];x
+}))
+tr_table(a[,.(Outcome,Model=ifelse(model=="linear","Linear","Mean baseline"),RMSE,MAE,Bias=bias,
+ `90% coverage (%)`=100*coverage90)],digits=2)
+```
+
+\end{minipage}
+
+Test RMSE is 53.04 departure minutes and 55.92 arrival minutes, approximately 1.06% and 1.05% below the respective mean baselines. MAE is 23.42 and 27.09 minutes. For arrival, the linear model's test MAE is slightly worse than the mean baseline (27.09 versus 27.01), illustrating that RMSE selection does not optimize every loss. Biases of -4.51 and -5.36 minutes indicate systematic underprediction in November. The nominal 90% intervals cover 87.46% and 86.93%, with mean widths of 73.01 and 87.10 minutes. Extreme disruption and temporal drift remain important limitations.
+
+# Findings
+
+The following findings combine descriptive patterns with **training-only adjusted model results**, rather than treating raw group averages as evidence of an independent association. The adjusted specification controls airline, origin and destination airport effects, categorical year and month, weekend, month phase, both scheduled time bands, scheduled duration, distance, and the two travel windows, with airline-specific HQ terms. Each endpoint uses 100,000 eligible training flights across 274 dates. HC1 standard errors are clustered by flight date; pointwise 95% confidence intervals and two-sided tests use a t reference with 273 degrees of freedom.
+
+These interpretation coefficients are **distinct from the deployed prediction coefficients**: the adjusted specification uses categorical year/month and grouped times without continuous clock terms or day-of-month trends, whereas the Shiny delay regressions retain their richer predictive encoding and two shared HQ flags. The coefficients below are not substituted into the web models. For each endpoint, eight HQ and seventeen airline/calendar contrasts form a family of 25 tests; conclusions use Benjamini-Hochberg (BH) adjusted $q<0.05$. Confidence intervals remain pointwise and are not multiplicity-adjusted. Because time boundaries were explored within training data, these are exploratory conditional associations; the reported uncertainty does not incorporate boundary-selection uncertainty.
+
+## Headquarters airports
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 9. Adjusted airline-specific HQ deviations, in minutes.}\par\smallskip
+
+```{r tr-hq-model-statistics}
+tr_table(adjusted_findings_table("HQ",tr_language,tr_delay))
+```
+
+\end{minipage}
+
+The clearest HQ associations occur at the **origin** for DL and F9. DL's origin-HQ deviation is -8.24 departure minutes (95% CI -11.75 to -4.74; BH $q=2.8\times10^{-5}$) and -8.98 arrival minutes (-12.60 to -5.36; $q=9.0\times10^{-6}$). F9's corresponding deviations are -6.12 departure minutes (-9.64 to -2.60; $q=0.0026$) and -7.48 arrival minutes (-11.11 to -3.85; $q<0.001$). Both outcomes therefore support a lower conditional mean associated with these two airlines' origin-HQ terms under the specified additive airport/airline model.
+
+AA and UA do not show comparable origin-HQ evidence. For example, AA's departure deviation is +3.11 minutes, but its interval spans -0.16 to +6.37 and BH $q=0.120$; UA's is +0.55 minutes with $q=0.843$. Their raw origin-HQ means therefore should not be presented as established conditional penalties or advantages. Insufficient evidence is not proof of no association.
+
+At the **destination**, only DL's arrival-delay HQ term meets the prespecified BH threshold: -4.09 minutes (95% CI -7.55 to -0.62; $q=0.0477$). No destination-HQ term for departure delay meets the threshold, and the other destination-HQ arrival terms remain inconclusive. Thus the descriptive finding that all four airlines have lower raw arrival means at their own-HQ destinations does not generalize to four statistically supported conditional advantages. The DL result is comparatively close to the decision threshold and should be interpreted with its interval and exploratory status.
+
+```{r tr-hq-findings, fig.cap="Training-only adjusted HQ coefficients with pointwise 95% date-clustered confidence intervals. Teal points meet BH q < 0.05 within the 25-contrast family for the corresponding delay outcome; gray points do not. Coefficients describe airline-specific deviations from additive airline/airport patterns, not causal effects or the deployed prediction-model coefficients.", out.width="100%"}
+knitr::include_graphics("technical_report_assets/hq_adjusted_findings.png")
+```
+
+HQ status is fixed by the airline-airport combination. The HQ interaction terms capture additional association beyond additive airline and airport effects, rather than the effect of switching HQ status at an unchanged airline and airport. Operational hubs, routes, weather, and unmeasured flight composition may still explain differences. These findings support heterogeneous HQ associations, not a general efficiency ranking or a causal effect of headquarters location.
+
+## Departure and arrival time windows
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 10. Adjusted time-band contrasts, in minutes.}\par\smallskip
+
+```{r tr-time-model-statistics}
+tr_table(adjusted_findings_table("time",tr_language,tr_delay))
+```
+
+\end{minipage}
+
+The increasing delay pattern for later departures persists after adjustment. Relative to the 00:00-09:00 departure band, departure delay is +4.03 minutes at 09:00-14:00 (95% CI 3.17 to 4.89) and +5.53 minutes at 14:00-24:00 (4.16 to 6.90); both BH $q<0.001$. Arrival delay is also higher for these departure bands: +3.32 minutes (2.37 to 4.26) and +3.81 minutes (2.34 to 5.28), again with both $q<0.001$. These are conditional comparisons with destination-local arrival band and the other listed covariates included, rather than the raw late-minus-early departure mean difference of 8.24 minutes.
+
+For **scheduled arrival bands**, the 03:00-16:00 group has -6.14 arrival-delay minutes relative to 00:00-03:00 (95% CI -9.03 to -3.25; BH $q<0.001$). The 16:00-24:00 contrast is only -0.97 minutes, with an interval of -3.65 to +1.71 and $q=0.661$. The model therefore supports lower conditional arrival delay in the broad daytime band, but does not distinguish evening from overnight arrival delay with comparable certainty.
+
+Scheduled arrival band also associates with departure delay: the 03:00-16:00 and 16:00-24:00 contrasts are -7.54 and -4.39 minutes relative to overnight arrival, with BH $q<0.001$ and $q=0.0033$. Both planned clock categories are known before departure; these associations can reflect itinerary and network structure. They do not imply that a later realized arrival causes an earlier departure delay. Sparse overnight support and training-based boundary selection remain limitations.
+
+## Calendar factors and airline comparisons
+
+\begin{minipage}{\linewidth}
+
+\textbf{Table 11. Adjusted calendar and airline contrasts, in minutes.}\par\smallskip
+
+```{r tr-calendar-model-statistics}
+tr_table(adjusted_findings_table("calendar",tr_language,tr_delay))
+```
+
+\end{minipage}
+
+The **year-end window** retains a positive association after controlling month, month phase, schedules, and airport/airline composition: +6.50 departure minutes (95% CI 1.72 to 11.27; BH $q=0.0219$) and +6.43 arrival minutes (0.88 to 11.98; $q=0.0485$). This is a model-based window contrast conditional on the calendar controls, not a randomized comparison of otherwise identical holiday flights. Both intervals are wide, and the arrival result lies near the BH cutoff. In contrast, Thanksgiving estimates are close to zero with wide intervals and large adjusted q-values; the available specification does not establish a distinct association for that window.
+
+The higher raw weekend and late-month means are less conclusive after adjustment. The weekend departure coefficient is +1.57 minutes with a pointwise interval of 0.19 to 2.95, but its BH $q=0.0592$ does not meet the 25-contrast criterion; the arrival coefficient is +1.07 minutes with $q=0.327$. This illustrates why a pointwise interval excluding zero is not sufficient for a multiplicity-adjusted conclusion. Mid-month and late-month contrasts do not meet the BH criterion for either endpoint. It would therefore overstate the evidence to present these descriptive calendar patterns as independent, statistically established delay increases.
+
+Airline contrasts further distinguish raw rankings from conditional comparisons. Relative to AA with both endpoints outside the airline's own-HQ regions, F9 has +6.63 departure and +9.35 arrival minutes; UA has -5.59 and -5.35 minutes, respectively. All four contrasts meet BH $q<0.001$. DL's departure contrast (-1.43 minutes; $q=0.171$) is inconclusive, whereas its arrival contrast is -2.98 minutes (95% CI -4.78 to -1.18; $q=0.0039$). Hence DL's lowest raw departure mean should not be described as a demonstrated universal airline advantage after conditioning; airline main effects must also be combined with applicable HQ terms.
+
+## Statistical association and predictive value
+
+The adjusted results identify schedule, year-end, and airline-specific HQ associations that remain after measured controls, while weakening several conclusions suggested by raw averages. They do not establish that every significant term materially improves prediction. The controlled encoding comparisons and matched-forest HQ checks show changes of only hundredths or thousandths of a minute in validation RMSE, despite several clear adjusted contrasts. Statistical evidence, effect size, and out-of-time prediction error answer different questions. The Shiny implementation therefore retains its validation-selected specification and displays individual-flight predictions and measured uncertainty rather than converting significance results into a deterministic risk ranking.
+
+# Deployed models and Shiny methodology
+
+The application combines the two delay-minute predictions developed here with a cancellation probability interface. Cancellation probability and conditional delay minutes are distinct outputs: the former describes an event probability, whereas the latter applies to eligible operating flights. A cancelled flight is not treated as zero delay, and the outputs are not added into a single numerical risk score.
+
+## Exact predictor structure of the delay models
+
+The deployed departure and arrival regressions have separate coefficient vectors but the same design structure:
+
+$$
+\begin{aligned}
+\widehat m_i^{(k)}&=\widehat\beta_0^{(k)}
+ +(X_i^{cat})^T\widehat\beta_{cat}^{(k)}
+ +(X_i^{date})^T\widehat\beta_{date}^{(k)}\\
+ &\quad +(X_i^{clock})^T\widehat\beta_{clock}^{(k)}
+ +(X_i^{plan})^T\widehat\beta_{plan}^{(k)},\qquad k\in\{D,A\}.
+\end{aligned}
+$$
+
+Here $X^{cat}$ contains training-encoded airline, origin, destination, month phase, departure band, and arrival band. $X^{date}$ contains weekend, **numeric** month, year minus 2023, day of month, Thanksgiving, and year-end indicators. $X^{clock}$ contains both scheduled fractional hours and, for each endpoint hour $h$, $\sin(2\pi h/24)$ and $\cos(2\pi h/24)$. $X^{plan}$ contains scheduled elapsed time, distance, and the two shared own-HQ indicators for origin and destination. These are the formulas in the saved linear prediction bundles; neither endpoint requires an observed departure delay.
+
+## Cancellation probability and confidence limits
+
+```{r tr-shiny-cancellation-check, include=FALSE}
+tr_cb<-readRDS("flight_reliability_app/models/cancellation_model_bundle.rds")
+stopifnot(tr_cb$selected_model=="M5")
+```
+
+The application loads a frozen M5 logistic model for cancellation probabilities. Its inputs are reporting airline, origin airport, pooled destination, weekday, scheduled departure/arrival six-hour periods, and eight airline-specific own-HQ indicators. The periods are [00,06), [06,12), [12,18), and [18,24), with [06,12) as reference. AA, ORD, and Monday are the airline, airport, and weekday reference categories. Destinations with fewer than 2,000 training records and unseen destinations map to Other. Calendar and flight-characteristic extensions are absent from this selected specification; no additional p-value filtering is performed during integration.
+
+For airline $a_i$, origin $o_i$, pooled destination $g_i$, weekday $w_i$, and the two six-hour periods $b_i^D,b_i^A$, the deployed logistic model is
+
+$$
+\begin{aligned}
+\widehat p_i&=\{1+\exp(-\eta_i)\}^{-1},\\
+\eta_i&=\gamma_0+\gamma^{air}_{a_i}+\gamma^{org}_{o_i}
+ +\gamma^{dst}_{g_i}+\gamma^{week}_{w_i}\\
+ &\quad+\gamma^{dep}_{b_i^D}+\gamma^{arr}_{b_i^A}
+ +\sum_{a\in\{AA,DL,F9,UA\}}
+ (\theta_a^O H_{ia}^{O}+\theta_a^A H_{ia}^{A}).
+\end{aligned}
+$$
+
+$H_{ia}^{O}$ and $H_{ia}^{A}$ indicate that flight $i$ belongs to airline $a$ and uses that airline's own-HQ region at the specified endpoint. This airline-specific structure differs from the two shared HQ indicators in the delay regressions. Probability confidence limits transform $\eta_i\pm t_{0.975,273}\sqrt{x_i^T\widehat Vx_i}$ through the logistic function, with coefficient covariance clustered over the 274 training flight dates. These pointwise 95% limits quantify fitted-parameter uncertainty, not the outcome variation of a binary cancellation event or future rate drift.
+
+The probability module's November validation evidence is displayed in the application: mean prediction is about 0.426% versus 1.880% observed, with ROC AUC 0.544. These limitations accompany the displayed probabilities. Integration does not refit or recalibrate the model using November or December outcomes; the module's full development and evaluation belong to the separate probability analysis.
+
+## Schedule retrieval and six-window display
+
+The English Shiny interface contains **Find flights** and **Models & validation**. A query specifies date, reporting airline, origin city, and destination city. City-market identifiers retrieve matching direct flights across the relevant airports. Official flight numbers, planned local departure/arrival clocks, scheduled elapsed time, and distance provide flight-specific inputs; calendar and HQ flags are generated by the server. An uploaded schedule can be queried through the same date/airline/city filters.
+
+The lookup contains 1,353,051 schedule records, including 113,828 December 2025 records covering all 31 days. The December source is the official BTS **Reporting Carrier** monthly archive [1], matching the model's carrier and flight-number definitions. The complete December file contains 582,304 records; the integration retains only the four fixed airlines and 13 trained origins. It reads planned fields only and does **not** select December records on realized cancellation, diversion, or delay. Historical records retain their original cleaning scope. No model is retrained, and no December outcome is used for selection or calibration.
+
+The display uses the sorted union of the models' departure boundaries:
+
+$$
+\{0,9,14,24\}\cup\{0,6,12,18,24\}
+ =\{0,6,9,12,14,18,24\}.
+$$
+
+Flights are grouped into 00:00-06:00, 06:00-09:00, 09:00-12:00, 12:00-14:00, 14:00-18:00, and 18:00-24:00, using left-closed, right-open intervals in the origin's local time. This display partition does not replace either fitted time encoding. Each flight keeps its own cancellation probability and signed departure/arrival means; window averages give equal weight to the retrieved flights. An empty window has no matching records and is not assigned zero risk.
+
+## Prediction pipeline, diagnostics, and verification
+
+At startup, the application loads the two frozen delay bundles, the logistic bundle, airport metadata, and schedule lookup. Each query retrieves schedules, validates and standardizes the planned inputs, constructs the training-compatible features, calls the three models, and then groups the returned flight-level results for display. Planned duration is supplied by the official December data. For imported records, missing duration can be inferred from local clocks and airport time zones with explicit treatment of overnight travel and daylight-saving ambiguity. Remaining missing numerical metadata use the original training medians and are flagged.
+
+Result tables report flight number, route, planned local clocks, cancellation probability, and departure/arrival delay minutes. Expandable details show 95% probability confidence limits and 90% delay prediction intervals; downloads retain all matched predictions and diagnostics. Unsupported cancellation airline/origin categories receive no probability; rare or unseen destinations map to Other. The delay models retain their original pooling and support checks. Dates beyond the studied range are flagged. Since M5 has no year/month predictors, unused year/month factor levels do not prevent computation, but future performance remains unverified.
+
+Verification checks agreement with the serialized model predictions, isolation of actual outcome columns from model inputs, every minute's assignment to exactly one display band, clearing of stale results when search conditions change, uploaded-schedule filtering, and missing-match behavior. The December 5, 2025 DL Atlanta-to-New York query returns 33 official schedule records, including multiple destination airports, and successfully produces all three outputs. The local application requires a running R/Shiny process; external access requires deployment to a host supporting R.
+
+# Limitations and reproducibility
+
+The reported findings are observational and predictive, not causal. Airline/airport composition, weather, operational hubs, sparse overnight support, and correlated outcomes across flights can affect observed differences and future performance. Delay gains over a mean baseline are modest and delay intervals under-cover in November. These limitations must remain visible in the application and in interpretation of the results.
+
+BTS monthly records are reported retrospectively. December integration therefore demonstrates held-out-month prediction with frozen pre-December models and subsequently obtained schedule fields; it does not establish that identical forecasts or the same timetable version were available before December 2025. No December accuracy estimate is calculated or claimed. Future model updates require a new chronological validation/calibration design and a later untouched evaluation period.
+
+The R Markdown source renders the existing frozen analysis outputs without retraining. Numerical tables originate from the frozen delay-analysis outputs. Adjusted estimates and date-clustered intervals are checked against the saved training-only association models, and the HQ figure is regenerated from these statistics. The Shiny source, model bundles, schedule-source audit, and integration checks are retained in the project. The same saved models and feature transformations are used for historical evaluation and application predictions.
+
+## References
+
+[1] Bureau of Transportation Statistics. *Reporting Carrier On-Time Performance (1987-present).* [Official field definitions](https://www.transtats.bts.gov/DL_SelectFields.aspx?gnoyr_VQ=FGJ&QO_fu146_anzr=b0-gvzr) and [monthly archives](https://transtats.bts.gov/PREZIP/). [December 2025 data archive](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_12.zip).
+
+[2] *ranger* documentation. Regression and quantile-forest implementation. [Package reference](https://imbs-hl.github.io/ranger/reference/ranger.html).
+
+[3] Romano, Y., Patterson, E., and Candes, E. J. (2019). *Conformalized Quantile Regression.* [arXiv:1905.03222](https://arxiv.org/abs/1905.03222).
