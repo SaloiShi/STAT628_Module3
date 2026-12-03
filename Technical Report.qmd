@@ -19,12 +19,30 @@ execute:
   echo: false
 ---
 
-## Introduction
+# Introduction
 
-## Data Exploration
+Air travel disruptions across major U.S. hub airports impose substantial operational costs on carriers and high uncertainty on passengers. When booking a flight out of a busy metropolitan origin with a major carrier, travelers face four practical, sequential questions: **whether their flight will be canceled**, **whether it will depart on time (or how many minutes early or late)**, **whether surface taxi congestion will bottleneck ground movement**, and **how many minutes early or late the aircraft will ultimately arrive at the destination gate**. Answering these questions requires moving beyond raw historical averages toward calibrated, out-of-time predictive models that explicitly quantify prediction uncertainty.
+
+This report investigates schedule reliability and delay propagation across four major U.S. airlines—**Frontier Airlines (`F9`)**, **American Airlines (`AA`)**, **Delta Air Lines (`DL`)**, and **United Airlines (`UA`)**—operating out of the **top 10 highest-volume origin cities** during the Autumn and early-Winter travel seasons from **September 2023 through November 2025** (excluding diverted flights). Using a unified chronological evaluation framework designed to prevent temporal data leakage and prepare final operational forecasts for **December 2025**, we address four core modeling tasks alongside two structural operational hypotheses:
+
+1. **Flight Cancellation Risk (Binary Classification):** Estimating calibrated pre-departure cancellation probabilities across temporal waves, carriers, and hub networks.
+2. **Departure Delay Forecasting (Continuous Regression):** Predicting gate departure deviations (`DepDelay`, in minutes, allowing negative values for early pushbacks) along with empirical prediction intervals.
+3. **Arrival Delay Forecasting (Continuous Regression):** Predicting final gate arrival deviations (`ArrDelay`, in minutes, allowing negative values for early arrivals) and quantifying interval coverage via conformal calibration.
+4. **Surface Taxi Risk & Delay Pass-Through:** Defining excessive ground taxi thresholds (`TaxiOut` and `TaxiIn` relative to local airport baselines) to assess surface congestion risk, and modeling how excess runway queuing propagates non-linearly into final arrival delays.
+
+Beyond predictive accuracy, we examine two domain-specific drivers frequently cited in aviation operations: first, **Headquarter (HQ) Hub Effects**—testing whether operating out of an airline's primary fortress hub (`ORD` for `UA`, `DFW` for `AA`, `ATL` for `DL`, and `DEN` for `F9`) versus its broader metropolitan city alters surface efficiency and delay pass-through; and second, **Major Holiday Travel Windows**—evaluating the incremental predictive impact of peak Thanksgiving and year-end Christmas/New Year travel periods.
+
+The remainder of this report is organized as follows. **Section 1** details the data scoping rules, timestamp and elevation standardization, feature construction, and chronological train/validation/test partitioning. **Section 2** presents exploratory analyses across years, seasons, days of the week, airlines, HQ hubs, and ground taxi phases. **Section 3** develops and benchmarks the predictive models and uncertainty intervals for each of the four core tasks. **Section 4** conducts nested significance and ablation tests for HQ granularity and holiday indicators, and **Section 5** outlines the full-data refitting strategy for December 2025 forecasting and key methodological limitations.
+
+# Data Exploration
 
 
-
-## Model
+# Model
 
 ## Conclusion
+
+
+
+
+
+

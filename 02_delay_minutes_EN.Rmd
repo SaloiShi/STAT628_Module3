@@ -22,12 +22,6 @@ params:
   refit_production: false
 ---
 
-<style>
-body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; line-height: 1.6; }
-table { display: block; max-width: 100%; overflow-x: auto; font-size: 12px; }
-img { max-width: 100%; }
-</style>
-
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo=FALSE,message=FALSE,warning=FALSE,fig.width=9,fig.height=5,out.width="100%",fig.align="center")
 source("R/delay_minutes_analysis.R")
