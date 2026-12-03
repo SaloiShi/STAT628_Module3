@@ -78,18 +78,18 @@ Finally, the frozen pre-December cancellation and delay models are integrated in
 - 时间维度（年份、月份、星期、时段）
 - 节假日窗口
 
-的分布与变化规律。 
+的分布与变化规律
 
 ## Binary Classification Modeling & Probability Calibration
 
-- 介绍二分类模型（如逻辑回归 / 树模型）的特征设定与拟合
-- 报告测试集预测性能（ROC-AUC、Log-Loss / Brier Score 等）
-- 通过概率校准/可靠性分析量化取消概率的不确定性。
+- 逻辑回归的特征设定与拟合
+- 报告测试集预测性能
+- 通过概率校准/可靠性分析量化取消概率的不确定性
 
-## Key Drivers & Operational Takeaways
+## Relation with Factors & Operational Takeaways
 
-- 影响航班取消的关键因素
-- 提炼对乘客出行可靠性的核心结论与模型局限性。
+- 各个因素和航班取消的关联
+- 提炼对乘客出行可靠性的核心结论与模型局限性
 
 # Departure & Arrival Delay Prediction
 ## Pre-Departure Outcome Definitions & Exploratory Delay Patterns
