@@ -34,12 +34,84 @@ Beyond predictive accuracy, we examine two domain-specific drivers frequently ci
 
 The remainder of this report is organized as follows. **Section 1** details the data scoping rules, timestamp and elevation standardization, feature construction, and chronological train/validation/test partitioning. **Section 2** presents exploratory analyses across years, seasons, days of the week, airlines, HQ hubs, and ground taxi phases. **Section 3** develops and benchmarks the predictive models and uncertainty intervals for each of the four core tasks. **Section 4** conducts nested significance and ablation tests for HQ granularity and holiday indicators, and **Section 5** outlines the full-data refitting strategy for December 2025 forecasting and key methodological limitations.
 
-# Data Exploration
+# Data Scoping, Cleaning & Partitioning Strategy
+
+## Study Scope & Cohort Selection
+
+To evaluate flight reliability, delay propagation, and surface congestion for passengers departing from major U.S. hubs, we construct a multi-year dataset covering Autumn and early-Winter schedules across three consecutive years: **September–December 2023**, **September–December 2024**, and **September–November 2025**. Within this study window, the historical cohort is defined by three scoping rules:
+
+* **Selected Carriers:** We focus on four major U.S. airlines spanning legacy network carriers and an ultra-low-cost carrier—**American Airlines (`AA`)**, **Delta Air Lines (`DL`)**, **Frontier Airlines (`F9`)**, and **United Airlines (`UA`)**—combining their flight records across all three years.
+* **Diversion Exclusion:** Diverted flights (`Diverted == 1`) are excluded because their arrival timestamps and post-landing ground movements reflect irregular off-schedule rerouting rather than standard route operations.
+* **Top-10 Origin Metropolitan Markets:** After excluding diversions, we retain direct departures originating from the **top 10 highest-volume origin metropolitan markets** (represented by 13 origin airports) across these four carriers, while retaining all destination airports.
+
+## Data Cleaning & Feature Engineering
+
+Prior to modeling, raw Bureau of Transportation Statistics (BTS) flight records undergo a standardized cleaning and temporal alignment pipeline (`flights_cleaned.csv`):
+
+1. **Record Validation & Deduplication:** Exact duplicate records are removed, and all origin/destination airport codes (`Origin`, `Dest`, `OriginAirportID`), carrier identifiers (`Reporting_Airline`), and scheduled departure/arrival clocks (`CRSDepTime`, `FlightDate`) are cross-checked for structural consistency.
+2. **Time Zone, Elevation & UTC Standardization:** Airport metadata—including local time zones and airfield elevations—are joined to each origin and destination. Scheduled and actual clocks are standardized to account for UTC conversions, overnight date rollovers, and Daylight Saving Time (DST) transitions so that scheduled block durations (`CRSElapsedTime`), airborne times (`AirTime`), surface taxi durations (`TaxiOut`, `TaxiIn`), and signed departure/arrival delays (`DepDelay`, `ArrDelay`) are measured consistently across regions.
+3. **Pre-Departure Calendar & Holiday Indicators:** To capture predictable calendar congestion using strictly pre-departure information, we construct day-of-week/weekend flags, within-month phase indicators (early: days 1–10; mid: 11–20; late: 21–end), and two binary holiday travel windows derived from `FlightDate`:
+   * `is_thanksgiving_period`: Coded `1` from three days before through three days after Thanksgiving (inclusive, Monday–Sunday, computed separately for each year's fourth Thursday of November, which may extend into early December), and `0` otherwise.
+   * `is_year_end_period`: Coded `1` from December 20 through December 31 (inclusive) to capture Christmas and New Year's Eve peak travel, and `0` otherwise.
+4. **Headquarter (HQ) Hub Indicators:** To test whether an airline's headquarters infrastructure alters operational performance, we construct own-HQ indicators matching each carrier to its headquarters metropolitan region (`AA`: `DFW`/`DAL`; `DL`: `ATL`; `F9`: `DEN`; `UA`: `ORD`/`MDW`), and further disaggregate **Airport-Level HQ** (`ORD`, `DFW`, `ATL`, `DEN` only) versus **City-Level HQ** in our ground taxi ablation analysis.
+
+## Chronological Partitioning & Outcome Eligibility
+
+All analytical modules enforce strict forward-in-time validation to prevent temporal data leakage prior to deploying operational forecasts for **December 2025**. Each module applies its own outcome eligibility rules—retaining all non-diverted flights for cancellation classification, while conditioning delay and surface taxi models on operated, non-canceled flights (`Cancelled == 0`)—and uses a chronological split tailored to its estimation objective:
+
+* **Cancellation & Delay Prediction Modules (Sequential Monthly Split with Conformal Calibration):**
+  To incorporate historical December winter schedules directly into model fitting while evaluating out-of-time performance on the latest available month, the cancellation and delay modules partition the cohort sequentially: **Training** comprises September–December 2023, September–December 2024, and September 2025 ($\approx 80.85\%$ of records; 997,659 operated flights); **Validation** uses October 2025 ($\approx 9.91\%$), subdivided in the delay module into **October 1–20** for predictor/model selection and **October 21–31** ($42,268$ flights) for independent split-conformalized quantile regression (CQR) interval calibration; and **Test** holds out **November 2025** ($\approx 9.24\%$; $112,356$ operated flights) for final historical evaluation.
+* **Surface Taxi & Headquarter Granularity Module (Season-Matched Split with Conformal Calibration):**
+  Because airport baseline taxi durations (`Origin_Med_Out` and `Dest_Med_In`) are sensitive to winter de-icing procedures and December holiday surges, pooling December into the training partition would upward-bias autumn airport baselines. Accordingly, the ground taxi module trains models and computes airport baseline medians strictly on **Autumn schedules (September–November 2023 & 2024)**, reserves **December 1–20, 2023 & 2024** for LightGBM early-stopping validation (`Val-Tune`), uses **December 21–31, 2023 & 2024** as an independent calibration set (`Val-Calib`) to construct distribution-free **90% conformal prediction intervals**, and evaluates out-of-time generalization across the full unseen **September–November 2025** test season (`Test`).
+
+Finally, the frozen pre-December cancellation and delay models are integrated into an interactive **R/Shiny** application to generate flight-level probability and delay forecasts across official **December 2025** schedules without using any realized December outcomes.
 
 
-# Model
 
-## Conclusion
+# Flight Cancellation Analysis & Prediction
+
+## Exploratory Patterns of Flight Cancellations
+展示航班取消率在：
+
+- 四家航司（AA, DL, F9, UA）
+- 出发城市/机场
+- 时间维度（年份、月份、星期、时段）
+- 节假日窗口
+
+的分布与变化规律。 
+
+## Binary Classification Modeling & Probability Calibration
+
+- 介绍二分类模型（如逻辑回归 / 树模型）的特征设定与拟合
+- 报告测试集预测性能（ROC-AUC、Log-Loss / Brier Score 等）
+- 通过概率校准/可靠性分析量化取消概率的不确定性。
+
+## Key Drivers & Operational Takeaways
+
+- 影响航班取消的关键因素
+- 提炼对乘客出行可靠性的核心结论与模型局限性。
+
+# Departure & Arrival Delay Prediction
+## Pre-Departure Outcome Definitions & Exploratory Delay Patterns
+
+- 交代延误预测特征（强调排除 DepDelay、Taxi等起飞后泄露变量）
+- 样本量
+- 有正负号的出发/到达延误直方图、航司基准均值（AA, DL, F9, UA）
+- 工作日/周末、节假日窗口的原始分布规律
+
+## Time-Band Discovery, Model Selection & Conformal Uncertainty
+
+- 本地起降时刻散点图与动态规划时间段边界
+- 对比均值基准、线性回归（OLS）与随机森林在 10 月验证集和 11 月测试集上的 RMSE/MAE/Bias
+- 基于随机森林分位数构建的 90% 预测区间覆盖率
+
+## Adjusted Associations: Headquarter Hubs, Schedules & Calendar Effects
+
+- 经 Benjamini-Hochberg (BH) 多重检验校正后的各航司出发/到达总部偏离度（重点突出 DL 和 F9 在出发 HQ 的显著负延误）
+- 控制混杂因素后的时段波次、年末窗口和航司条件差异，区分“统计显著性”与“样本外预测增益”
+
+# Ground Taxi Operations, Delay Pass-Through
+
 
 
 
