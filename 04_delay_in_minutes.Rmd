@@ -1,0 +1,257 @@
+---
+title: "Delay in minutes"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    self_contained: true
+    code_folding: hide
+    number_sections: false
+params:
+  data_dir: "data"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=FALSE, message=FALSE, warning=FALSE,
+                     fig.align="center", out.width="100%")
+library(data.table)
+read_table <- function(name) fread(file.path(params$data_dir,name))
+label_target <- function(x) ifelse(x=="DepDelay","Departure delay","Arrival delay")
+show_table <- function(x,digits=2) knitr::kable(x,digits=digits)
+show_fig <- function(name) knitr::include_graphics(file.path("figures",paste0(name,".png")))
+combine <- function(suffix) rbindlist(lapply(c("DepDelay","ArrDelay"),function(t) {
+  x<-read_table(paste0(t,suffix)); x[,Outcome:=label_target(t)]; x
+}))
+model_label <- function(x) {
+  map<-c(training_mean="Training-mean baseline",training_median="Training-median reference",linear="Linear regression",
+    RF_core_calendar_1="Random forest: no HQ, node 80",RF_core_calendar_2="Random forest: no HQ, node 160",
+    RF_plus_HQ_1="Random forest: HQ, node 80",RF_plus_HQ_2="Random forest: HQ, node 160")
+  unname(map[x])
+}
+# Recompute the frozen November predictions; never fit or tune on test outcomes.
+test_predictions <- setNames(lapply(c("DepDelay","ArrDelay"),function(t) {
+  x<-read_table(paste0(t,"_test_predictions.csv"))
+  stopifnot(nrow(x)==112356L,!anyDuplicated(x$row_id),
+    all(substr(as.character(x$FlightDate),1,7)=="2025-11"),
+    all(is.finite(x$actual)),all(is.finite(x$predicted_delay_min)),
+    all(is.finite(x$lower90)),all(is.finite(x$upper90)),all(x$lower90<=x$upper90))
+  x
+}),c("DepDelay","ArrDelay"))
+stopifnot(setequal(test_predictions$DepDelay$row_id,test_predictions$ArrDelay$row_id))
+test_scores <- rbindlist(lapply(names(test_predictions),function(t) {
+  x<-test_predictions[[t]]; e<-x$predicted_delay_min-x$actual
+  s<-data.table(Outcome=label_target(t),model="linear",n=nrow(x),RMSE=sqrt(mean(e^2)),
+    MAE=mean(abs(e)),bias=mean(e),coverage90=mean(x$actual>=x$lower90 & x$actual<=x$upper90),
+    mean_width90=mean(x$upper90-x$lower90))
+  old<-read_table(paste0(t,"_test_metrics.csv"))[model=="linear"]
+  for(v in c("n","RMSE","MAE","bias","coverage90","mean_width90"))
+    stopifnot(abs(s[[v]]-old[[v]])<1e-7)
+  s
+}))
+contrasts <- combine("_focus_contrasts.csv")
+contrast_table <- function(groups) {
+  a<-contrasts[focus %in% groups]
+  show_table(a[,.(Outcome,Comparison=comparison,`Difference (min)`=estimate,`95% lower limit`=lower95,
+    `95% upper limit`=upper95,`BH q`=format.pval(p_BH,digits=3,eps=1e-5))])
+}
+```
+
+<style>
+body {font-family: -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.65;}
+table {font-size:13px;} .main-container {max-width:1100px;}
+</style>
+
+# 4 Delay in minutes
+## 4.1 Descriptive
+
+The response variables are departure delay (`DepDelay`) and arrival delay (`ArrDelay`), both measured in minutes. Positive values indicate lateness and negative values indicate early departure or arrival. The analysis includes flights that were neither canceled nor diverted and had a valid delay measurement for the relevant outcome. Early flights and extreme delays are retained.
+
+The sample covers AA, DL, F9, and UA, with departures from a fixed set of the top 10 city markets, comprising 13 airports; destination airports are unrestricted. Origin markets were selected using record counts over the full study period, so evaluation is conditional on this predefined scope. Training covers September-December 2023 and 2024, plus September 2025. October 2025 is used for validation and calibration, and November is the held-out test month.
+
+```{r sample-counts}
+a<-read_table("DepDelay_sample_counts.csv")
+a[,subset:=c("Training","October 1-20: model selection","October 21-31: interval calibration","November: final test")[match(subset,c("train","October_01_20_tuning","October_21_31_calibration","November_test"))]]
+show_table(a[,.(Stage=subset,Available=available,Used=used)],digits=0)
+```
+
+Descriptive statistics use all 997,659 eligible training flights. Predictive models and explanatory regressions each use a fixed-seed sample of 100,000 training records. Tuning uses 50,000 records from October 1-20, and interval calibration uses all 42,268 eligible records from October 21-31. The November test sample contains 112,356 flights for each outcome.
+
+```{r overall}
+a<-read_table("overall_minutes.csv")
+show_table(a[,.(Outcome=label_target(outcome),N=n,Mean=mean,Median=median,
+  SD=sd,`5th percentile`=p05,`95th percentile`=p95)])
+show_fig("01_signed_delays")
+```
+
+Mean departure delay is 8.63 minutes, with a median of -2 minutes; mean arrival delay is 1.95 minutes, with a median of -8 minutes. Means exceed medians for both outcomes because a relatively small number of long delays raise the averages. Mean delay therefore does not describe the typical outcome for every flight. Standard deviations are approximately 44.93 and 46.83 minutes, indicating substantial variation across flights.
+
+```{r airline-descriptive}
+a<-read_table("airline_minutes.csv")
+show_table(a[,.(Outcome=label_target(outcome),Airline=Reporting_Airline,N=n,Mean=mean,Median=median,`95th percentile`=p95)])
+```
+
+DL has the lowest unadjusted mean departure and arrival delays, at 5.34 and -2.14 minutes, respectively. F9 has the highest, at 15.47 and 11.19 minutes. These differences also reflect the mix of routes, airports, and scheduled times.
+
+## 4.2 Prediction variable
+
+The prediction setting is to estimate delays before departure using flight schedules. Predictors are therefore restricted to information available at that time.
+
+|Variable group|Candidate variables and definitions|Selection and encoding|
+|:--|:--|:--|
+|Airline and airports|Airline, origin airport, destination airport|Control for the operating network; category pooling learned from training records only|
+|HQ|Whether either endpoint is in the operating airline's own headquarters area|AA: DFW/DAL; DL: ATL; F9: DEN; UA: ORD/MDW|
+|Weekday|Day of week and weekend indicator|Linear models use weekend to avoid redundancy with full weekday indicators; forests may use all weekdays|
+|Month and year|Month and year minus 2023|Numeric month/year trends in linear prediction; categorical month/year in explanatory regression|
+|Within-month timing|Day of month and early/middle/late periods|Days 1-10, 11-20, and 21 through month-end|
+|Scheduled clock time|Local scheduled hours and 24-hour sine/cosine terms at both endpoints|Retain continuous variation and clock periodicity; 2400 maps to hour 0|
+|Day/night and finer bands|Departure: [00,09), [09,14), [14,24); arrival: [00,03), [03,16), [16,24)|Retain the data-driven three-band encoding from report 03, replacing the original 12-hour day/night split|
+|Travel windows|Thanksgiving plus/minus three days; December 20-31|Derived from the original FlightDate, including boundary dates|
+|Schedule and metadata|Scheduled elapsed time, distance, and both airport elevations|Linear models omit elevation absorbed by airport fixed effects; forests retain it as a candidate|
+
+The models exclude actual departure and arrival times, realized departure delay, taxi times, AirTime, and recorded delay causes. The arrival-delay model can therefore also be used before departure. Numeric imputation, factor levels, and constant-column handling are learned exclusively from the training sample.
+
+```{r time-scatter, fig.cap="Local scheduled time and signed delay. Points are sampled training flights; mean and median curves use all eligible training records. Axis zooming does not remove extreme values from estimation."}
+show_fig("07_time_scatter_zoom")
+```
+
+Time-band boundaries were first discovered in the 2023 training data, with complexity evaluated using the 2024 training data. Each band spans at least two hours and contains at least 1,000 discovery records. A one-standard-error rule selects the smallest number of bands among three to six candidates, yielding the three frozen bands shown above. Requiring at least three bands was an interpretability constraint; allowing two bands would lead the same rule to select two. Neither October nor November was used to select boundaries. Sparse early-morning observations limit interpretation, and boundaries should not be treated as thresholds at which actual delays suddenly change.
+
+## 4.3 Model (selection and description)
+
+Separate conditional-mean models are fitted for departure and arrival delay:
+
+$$
+\widehat m_k(X)=\widehat E(Y_k\mid X,\text{eligible operated flight}),\quad k\in\{D,A\}.
+$$
+
+Candidates include a training-mean baseline, ordinary least squares linear regression, and regression random forests. Each forest uses 300 trees and a candidate-variable fraction of 0.5, with minimum node sizes of 80 or 160 and configurations with or without explicit HQ indicators. Selection minimizes RMSE on the October 1-20 tuning sample, with MAE and bias reported as additional diagnostics. The training-median reference does not compete in conditional-mean model selection.
+
+```{r validation}
+a<-combine("_validation_minutes.csv")[selectable==TRUE]
+show_table(a[,.(Outcome,`Candidate model`=model_label(model),N=n,RMSE,MAE,Bias=bias)],digits=3)
+```
+
+**Linear regression is selected for both outcomes.** Its prediction structure is:
+
+$$
+\widehat Y_k=\widehat\beta_{0k}+X_{\rm airline,airports,bands}^{T}\widehat\beta_{1k}
++X_{\rm calendar}^{T}\widehat\beta_{2k}
++X_{\rm clock}^{T}\widehat\beta_{3k}
++X_{\rm duration,distance,HQ}^{T}\widehat\beta_{4k}.
+$$
+
+Origin and destination airports, airline, within-month period, and time bands use the categorical coding learned during training. Calendar terms include weekend, numeric month, year minus 2023, day of month, and two travel windows. Clock terms include scheduled hours at both endpoints and their periodic terms. Each outcome has its own coefficient vector.
+
+Predictor retention follows information availability, redundancy checks, and chronological validation, rather than stepwise screening by full-sample p-values. In the controlled comparisons from the original 03 report, learned time bands plus continuous clock terms differ from clock-only or the original day/night encoding by less than 0.005 minutes in RMSE. The finer bands primarily support interpretation; these results do not establish a substantial gain in predictive accuracy.
+
+Individual 90% prediction intervals use the conditional 5th and 95th percentiles from the forest candidate with the lowest tuning RMSE, followed by conformal expansion using the independent October 21-31 calibration records. These intervals come from a different model than the linear point predictions and need not be centered on them. Coverage in future months must be checked empirically.
+
+## 4.4 Test (2025-11)
+
+The test asks: **How well do the frozen models perform on actual historical flights in November 2025?** November outcomes were excluded from fitting, model selection, time-band selection, and interval calibration. Each Knit recomputes the linear-model metrics from saved flight-level predictions and observed outcomes. Mean and median baseline metrics are read from the original workflow for the same test sample. This verifies the original held-out evaluation; it does not constitute a new independent test or regenerate model predictions.
+
+Let $e_i=\widehat y_i-y_i$. Then
+
+$$
+\mathrm{RMSE}=\sqrt{n^{-1}\sum e_i^2},\quad
+\mathrm{MAE}=n^{-1}\sum|e_i|,\quad
+\mathrm{Bias}=n^{-1}\sum e_i.
+$$
+
+```{r november-test}
+baseline<-combine("_test_metrics.csv")[model %in% c("training_mean","training_median")]
+scores<-rbindlist(list(test_scores,baseline),use.names=TRUE,fill=TRUE)
+show_table(scores[,.(Outcome,Model=model_label(model),N=n,RMSE,MAE,`Bias (predicted - actual)`=bias)])
+```
+
+```{r test-improvement}
+improvement<-merge(test_scores[,.(Outcome,Model_RMSE=RMSE)],baseline[model=="training_mean",.(Outcome,Baseline_RMSE=RMSE)],by="Outcome")
+improvement[,`RMSE improvement (%)`:=100*(Baseline_RMSE-Model_RMSE)/Baseline_RMSE]
+show_table(improvement)
+show_table(test_scores[,.(Outcome,`Nominal coverage (%)`=90,`Actual coverage (%)`=100*coverage90,
+  `Mean interval width (min)`=mean_width90)])
+```
+
+**Test assessment: the models provide limited guidance on average delay, while accuracy for individual flights remains limited.** Departure RMSE is 53.04 minutes and MAE is 23.42 minutes; arrival RMSE and MAE are 55.92 and 27.09 minutes. Relative to the training-mean baseline, RMSE improves by only about 1.06% and 1.05%. Arrival MAE is slightly worse than the mean baseline (27.09 versus 27.01), illustrating that RMSE-based selection does not simultaneously optimize MAE. The training-median reference achieves lower MAE, further illustrating the distinction between conditional-mean and absolute-error objectives with long-tailed outcomes.
+
+Mean prediction biases are -4.51 minutes for departure and -5.36 minutes for arrival, indicating systematic underprediction in November. Nominal 90% intervals cover 87.46% and 86.93% of outcomes, with average widths of 73.01 and 87.10 minutes. The intervals are relatively wide and still undercover. Predictions should be interpreted alongside this uncertainty.
+
+```{r airline-test}
+a<-combine("_test_by_airline.csv")
+show_table(a[,.(Outcome,Airline=airline,N=n,RMSE,MAE,Bias=bias,`Interval coverage (%)`=100*coverage90)])
+```
+
+In the airline-level evaluation, F9 has departure RMSE of about 71.50 minutes and MAE of about 34.38 minutes, substantially above the overall errors. Aggregate metrics therefore do not represent every airline equally well. These results are test diagnostics and are not used to reselect models. Future improvements should use new training and calibration data, followed by evaluation on a subsequent untouched month.
+
+## 4.5 Analysis and findings (HQ, weekday, month, year, day/night, airline)
+
+Descriptive means and adjusted associations are interpreted separately. Explanatory regressions use 100,000 training records, controlling for airline, both airports, categorical year and month, weekend, within-month period, both scheduled time bands, scheduled elapsed time, distance, and the two travel windows, with airline-specific HQ interactions. Standard errors are clustered by 274 flight dates; pointwise 95% intervals use a t distribution with 273 degrees of freedom. For each outcome, eight HQ and 17 airline/time comparisons form a family of 25 tests, assessed using Benjamini-Hochberg (BH) adjusted $q<0.05$. Predictive and explanatory models use different encodings and coefficients.
+
+### HQ
+
+```{r hq-findings}
+a<-combine("_HQ_minutes.csv")
+show_table(a[,.(Outcome,Airline=airline,Endpoint=ifelse(endpoint=="origin","Origin HQ","Destination HQ"),
+  `Difference (min)`=estimate,`95% lower limit`=lower95,`95% upper limit`=upper95,
+  `BH q`=format.pval(p_BH,digits=3,eps=1e-5))])
+```
+
+DL and F9 origin-HQ indicators are associated with shorter delays: approximately -8.24 and -6.12 minutes for departure, and -8.98 and -7.48 minutes for arrival, respectively. All pass the BH criterion. Evidence for AA and UA origin-HQ associations is less clear. At the destination endpoint, only the DL arrival-delay HQ term passes the criterion, at approximately -4.09 minutes with q about 0.0477. HQ terms describe additional associations beyond additive airline and airport effects. They do not identify causal effects of headquarters location or support a general claim that all HQ airports are more efficient.
+
+### Weekday
+
+```{r weekday-descriptive}
+a<-read_table("weekdays_minutes.csv")[order(outcome,weekday)]
+show_table(a[,.(Outcome=label_target(outcome),Weekday=c("Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday")[weekday],N=n,`Mean delay`=mean,Median=median)])
+contrast_table("weekend")
+```
+
+Across all training flights, weekend mean departure and arrival delays are 9.53 and 2.64 minutes, compared with 8.28 and 1.68 on weekdays. After adjustment, the weekend departure coefficient is about +1.57 minutes (BH q approximately 0.0592), and the arrival coefficient is about +1.07 minutes (q approximately 0.327). Neither meets the criterion for the 25-comparison family. The full weekday table is descriptive; the original 03 explanatory model tests weekends against weekdays and does not establish separate adjusted differences among all seven days.
+
+### Month
+
+```{r month-findings}
+a<-read_table("months_minutes.csv")
+show_table(a[,.(Outcome=label_target(outcome),Month=Month,N=n,`Mean delay`=mean,Median=median)])
+contrast_table("month")
+```
+
+Monthly descriptive comparisons use September-December in 2023 and 2024 only, avoiding the composition imbalance caused by training data for 2025 covering September alone. Unadjusted delays tend to be lower in November and higher in December. After adjustment, relative to September, November departure delay is about 2.47 minutes lower (q approximately 0.0237), and October arrival delay is about 2.71 minutes lower (q approximately 0.0187). November arrival delay has q approximately 0.0513 and does not pass the predefined criterion; December-versus-September comparisons also do not pass. These data do not support conclusions about the full annual seasonal cycle.
+
+### Year
+
+```{r year-findings}
+a<-read_table("years_minutes.csv")
+show_table(a[,.(Outcome=label_target(outcome),Year=Year,N=n,`Mean delay`=mean,Median=median)])
+contrast_table("year")
+```
+
+Yearly descriptive comparisons use September in each year. Unadjusted means are lower in 2024 than in 2023. In the adjusted regression, however, the 2024 arrival-delay coefficient relative to 2023 is about +1.97 minutes (q approximately 0.0425), opposite to the direction of the unadjusted September comparison. The comparisons differ in their controls and month composition and should not be conflated. Departure-year comparisons and the 2025 arrival comparison do not pass the BH criterion. Training records for 2025 cover September alone, preventing conclusions about full-year trends.
+
+### Day/night / scheduled time bands
+
+```{r time-findings}
+contrast_table("time_band")
+```
+
+This section retains the three-band analysis from report 03; the coefficients should not be reinterpreted as a 12-hour day/night contrast. Relative to departures at 00:00-09:00, departures at 09:00-14:00 and 14:00-24:00 have adjusted departure delays higher by 4.03 and 5.53 minutes, and arrival delays higher by 3.32 and 3.81 minutes. All pass the BH criterion. Relative to arrivals at 00:00-03:00, arrivals at 03:00-16:00 have arrival delays lower by 6.14 minutes; the 16:00-24:00 difference is about -0.97 minutes with insufficient evidence. Both scheduled time bands are controlled simultaneously. The intervals omit additional uncertainty from exploring boundaries within training data, so these associations remain exploratory.
+
+### Airline
+
+```{r airline-findings}
+contrast_table("airline")
+```
+
+With AA as the reference and both endpoints outside the operating airline's own HQ area, F9 departure and arrival delays are approximately 6.63 and 9.35 minutes higher, while UA delays are 5.59 and 5.35 minutes lower. All pass the BH criterion. DL arrival delay is about 2.98 minutes lower and passes the criterion, whereas its departure difference of about -1.43 minutes has insufficient evidence. Because the model includes airline-specific HQ interactions, HQ itineraries require the corresponding HQ terms. These coefficients do not give a uniform airline ranking across all itineraries.
+
+### Additional calendar factors and interpretation
+
+```{r other-calendar}
+contrast_table(c("holiday","month_period"))
+```
+
+The December 20-31 window is associated with approximately +6.50 minutes of departure delay and +6.43 minutes of arrival delay; both pass the BH criterion. Thanksgiving and middle-/late-month comparisons do not pass. Higher unadjusted delays near month-end do not establish a separate association after controlling for other factors.
+
+Statistical evidence, effect size, and predictive contribution answer different questions. Although some factors have statistical support, overall November RMSE improves by only about 1% over a simple baseline, with systematic underprediction and interval undercoverage. The results can support comparisons of average delays when individual uncertainty is also shown.
+
+This section uses the original 03 reports, `delay_timebands_outputs/tables`, and training-period figures. The accompanying data are copies of the frozen outputs; `data/source_manifest.csv` records their original paths and SHA-256 hashes. This file can be knitted without accessing the original module3 directory. English comparison labels retain the original analytical definitions; negative coefficients indicate shorter signed delays.
