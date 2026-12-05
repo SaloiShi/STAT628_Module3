@@ -11,3 +11,4 @@ stat628_airplanes/
 *_files/
 *.rdb
 *.rdx
+cancel_report_outputs/

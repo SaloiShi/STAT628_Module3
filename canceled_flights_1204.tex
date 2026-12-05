@@ -113,7 +113,7 @@ schedules, adjusted conditional associations are examined in Section
 patterns}\label{daily-cancellation-patterns}
 \addcontentsline{toc}{subsubsection}{3.1.1 Daily cancellation patterns}
 
-\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/01_daily_training} \end{center}
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/Rtmpfg70yW/cancel_report_5149188453dd/figures/01_daily_training} \end{center}
 
 Daily cancellation rates stay near zero on most operating days but
 exhibit sharp, isolated spikes reaching 4\%--6\%, with the trailing
@@ -125,9 +125,9 @@ times}\label{scheduled-departure-and-arrival-times}
 \addcontentsline{toc}{subsubsection}{3.1.2 Scheduled departure and
 arrival times}
 
-\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/03_dep_clock} \end{center}
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/Rtmpfg70yW/cancel_report_5149188453dd/figures/03_dep_clock} \end{center}
 
-\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/03_arr_clock} \end{center}
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/Rtmpfg70yW/cancel_report_5149188453dd/figures/03_arr_clock} \end{center}
 
 Hourly cancellation rates vary nonlinearly across airlines. AA and F9
 show more pronounced evening increases in the departure profiles, while
@@ -428,7 +428,7 @@ Dynamics}\label{probability-calibration-and-daily-disruption-dynamics}
 \addcontentsline{toc}{subsubsection}{3.4.2 Probability Calibration and
 Daily Disruption Dynamics}
 
-\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/05_test_calibration} \end{center}
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/Rtmpfg70yW/cancel_report_5149188453dd/figures/05_test_calibration} \end{center}
 
 Risk-group observed rates lie above mean predictions, indicating
 systematic underestimation. Vertical bars are approximate pointwise 95\%
@@ -436,15 +436,22 @@ confidence intervals for observed group rates, using date-clustered
 standard errors; they are not uncertainty intervals for individual
 flight outcomes.
 
-\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/06_test_daily} \end{center}
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/Rtmpfg70yW/cancel_report_5149188453dd/figures/06_test_daily} \end{center}
 
 The five dates with the most cancellations account for 74.640\% of
 November cancellations. Underestimation also persists across the other
 25 dates: the observed rate is 0.576\%, versus 0.203\% predicted. The
 daily plot therefore shows both concentrated spikes and a broader
-probability mismatch. Weather and operational disruptions are possible
-missing predictors, but these diagnostics do not establish the causes of
-the November spikes.
+probability mismatch. The daily plot shows several sharp cancellation
+spikes that the model does not capture. An important external context is
+the 2025 federal government shutdown: citing shutdown-related air
+traffic control staffing constraints, the FAA introduced flight
+reductions at 40 high-traffic airports beginning November 7, with the
+restrictions lifted on November 17 {[}1,2{]}. The government shutdown
+and FAA restrictions may help explain November's elevated cancellation
+rate and the model's underestimation. However, we did not separately
+estimate how much of the observed increase in cancellations was caused
+by these events.
 
 \subsection*{3.5 Conditional Associations and
 Limitations}\label{conditional-associations-and-limitations}
@@ -463,7 +470,7 @@ refitted group tests are provided in the Appendix.
 associations}\label{adjusted-factor-associations}
 \addcontentsline{toc}{subsubsection}{3.5.1 Adjusted factor associations}
 
-\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/04_explanatory_odds_ratios} \end{center}
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/Rtmpfg70yW/cancel_report_5149188453dd/figures/04_explanatory_odds_ratios} \end{center}
 
 Each dot shows an estimated odds ratio, and the horizontal line shows
 its 95\% confidence interval. After accounting for the other variables
@@ -532,12 +539,33 @@ forecast-time operational information, but cannot explain particular
 regression coefficients or establish the causes of November test spikes.
 
 The model identifies historical conditional patterns, but November's
-underestimation limits its use as an absolute risk estimate. Outputs
-should be presented as exploratory schedule-based estimates, alongside
-the demonstrated calibration limitations. Missing forecast-time weather,
-aircraft-rotation and congestion information, limited holiday support,
-and possible cross-date dependence constrain interpretation and
-generalization.
+underestimation limits its use as an absolute risk estimate. The
+government shutdown and FAA flight restrictions illustrate how unusual
+operating conditions can weaken predictions based only on schedules and
+calendar variables. Missing forecast-time weather, staffing, capacity
+restrictions and aircraft-rotation information, together with limited
+holiday support and possible cross-date dependence, constrain
+generalization. Outputs should therefore be presented as exploratory
+historical estimates rather than reliable real-time cancellation
+probabilities.
+
+\section*{References}\label{references}
+\addcontentsline{toc}{section}{References}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  Federal Aviation Administration. (2025, November 6). \emph{DOT \& FAA
+  announce temporary 10\% reduction in flights at 40 airports.}
+  \href{https://www.faa.gov/newsroom/dot-faa-announce-temporary-10-reduction-flights-40-airports}{Official
+  announcement}.
+\item
+  Federal Aviation Administration. (2025, November 16). \emph{DOT \& FAA
+  announce termination of FAA emergency order, return to normal
+  operations.}
+  \href{https://www.faa.gov/newsroom/dot-faa-announce-termination-faa-emergency-order-return-normal-operations}{Official
+  announcement}.
+\end{enumerate}
 
 \section*{Appendix}\label{appendix}
 \addcontentsline{toc}{section}{Appendix}
@@ -870,42 +898,6 @@ Intercept only.
 \texttt{hq\_origin\_DL} + \texttt{hq\_origin\_F9} +
 \texttt{hq\_origin\_UA} + \texttt{hq\_dest\_AA} + \texttt{hq\_dest\_DL}
 + \texttt{hq\_dest\_F9} + \texttt{hq\_dest\_UA}
-
-\subsection*{Appendix: Numerical Diagnostics and
-Implementation}\label{appendix-numerical-diagnostics-and-implementation}
-\addcontentsline{toc}{subsection}{Appendix: Numerical Diagnostics and
-Implementation}
-
-All logistic models are fitted via sparse Newton scoring minimizing the
-exact same unpenalized binomial log-likelihood as R's
-\texttt{glm(...,\ family\ =\ binomial())}; an independent numerical
-check confirms a maximum coefficient difference of 1.37e-10. Automated
-fitting checks enforce full-rank design matrices, finite coefficients,
-likelihood convergence, negligible score residuals, and well-conditioned
-Fisher information matrices. Consistent with binomial logistic
-regression, diagnostics focus on probability calibration, temporal
-dependence, sparse support, and specification stability rather than
-Gaussian residual assumptions.
-
-\begin{tabular}{lrrrrr}
-\toprule
-model & Params & iterations & max score & information rcond & clusters\\
-\midrule
-Full & 136 & 8 & 0 & 5.1e-06 & 274\\
-Final & 125 & 8 & 0 & 6.4e-06 & 274\\
-\bottomrule
-\end{tabular}
-
-For deployment in the shared Shiny application, the frozen
-\texttt{Final} model, preprocessing rules, and prediction interface are
-exported to \texttt{cancellation\_model\_bundle.rds}. Automated
-verification on November 2025 schedules confirms that stripping
-post-flight and outcome columns does not alter predictions and that
-saving/reloading the bundle reproduces outputs identically. Reported
-flight-level probability bounds represent pointwise approximate 95\%
-confidence intervals for the estimated mean probability under
-training-date clustering, rather than prediction intervals covering
-binary realizations or unobserved future shocks.
 
 \subsection*{Appendix: Final-model variable-group
 tests}\label{appendix-final-model-variable-group-tests}

@@ -18,7 +18,26 @@ execute:
   message: false
   echo: false
   cache: true
+  
+include-in-header:
+      text: |
+        \usepackage{fvextra}
+        \usepackage{booktabs}
+        \usepackage{float}
+        \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
 ---
+
+```{r}
+#| label: load-packages
+#| include: false
+#| cache: false
+
+library(data.table)
+library(Matrix)
+library(ggplot2)
+library(lightgbm)
+library(knitr)
+```
 
 # Introduction
 
@@ -71,49 +90,626 @@ Finally, the frozen pre-December cancellation and delay models are integrated in
 
 # Flight Cancellation Analysis & Prediction
 
+```{r}
+#| label: cancel-setup
+#| include: false
+
+library(data.table)
+library(Matrix)
+library(ggplot2)
+library(knitr)
+
+cancel_clock_hour <- function(x) {
+  z <- suppressWarnings(as.integer(as.character(x)))
+  good <- !is.na(z) & z >= 0 & (z == 2400 | (z < 2400 & z %% 100 < 60))
+  if (!all(good)) stop("Invalid scheduled HHMM; inspect the source rows.")
+  ((z %/% 100) %% 24) + (z %% 100) / 60
+}
+
+cancel_calendar_flags <- function(date) {
+  date <- as.Date(date)
+  yr <- as.integer(format(date, "%Y"))
+  nov1 <- as.Date(sprintf("%d-11-01", yr))
+  thanksgiving <- nov1 + (4 - as.integer(format(nov1, "%w")) + 7) %% 7 + 21
+  data.table(
+    is_thanksgiving_period = as.integer(abs(as.numeric(date - thanksgiving)) <= 3),
+    is_year_end_period = as.integer(format(date, "%m-%d") >= "12-20" & format(date, "%m-%d") <= "12-31")
+  )
+}
+
+read_cancellation <- function(path) {
+  cols <- c(
+    "FlightDate", "Year", "Month", "DayofMonth", "DayOfWeek", "Reporting_Airline",
+    "Origin", "Dest", "CRSDepTime", "CRSArrTime", "Cancelled", "CancellationCode",
+    "Distance", "CRSElapsedTime", "is_thanksgiving_period", "is_year_end_period",
+    "use_cancel", "split", "Diverted"
+  )
+  d <- fread(path, select = cols, colClasses = list(character = c("CRSDepTime", "CRSArrTime")), showProgress = FALSE)
+  d <- d[use_cancel == TRUE]
+  d[, FlightDate := as.Date(FlightDate)]
+  d[, `:=`(dep_hour = cancel_clock_hour(CRSDepTime), arr_hour = cancel_clock_hour(CRSArrTime))]
+  d
+}
+
+learn_cancel_prep <- function(d, threshold = 2000L) {
+  counts <- d[, .(flights = .N, cancellations = sum(Cancelled)), by = Dest]
+  common <- sort(counts[flights >= threshold, Dest])
+  list(
+    threshold = threshold, common_dest = common, destination_counts = counts,
+    levels = list(
+      airline = c("AA", "DL", "F9", "UA"),
+      origin = c("ORD", sort(setdiff(unique(d$Origin), "ORD"))),
+      dest_group = c("ORD", setdiff(common, "ORD"), "Other"),
+      year = as.character(sort(unique(d$Year))),
+      month = as.character(sort(unique(d$Month))),
+      weekday = c("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    ),
+    distance_median = median(d$Distance),
+    elapsed_median = median(d$CRSElapsedTime)
+  )
+}
+
+make_cancel_predictors <- function(data, prep) {
+  d <- as.data.table(copy(data))
+  d[, FlightDate := as.Date(FlightDate)]
+  d[, `:=`(
+    Year = as.integer(format(FlightDate, "%Y")),
+    Month = as.integer(format(FlightDate, "%m")),
+    DayofMonth = as.integer(format(FlightDate, "%d")),
+    DayOfWeek = as.integer(format(FlightDate, "%u"))
+  )]
+  flags <- cancel_calendar_flags(d$FlightDate)
+  d[, `:=`(
+    is_thanksgiving_period = flags$is_thanksgiving_period,
+    is_year_end_period = flags$is_year_end_period,
+    dep_hour = cancel_clock_hour(CRSDepTime),
+    arr_hour = cancel_clock_hour(CRSArrTime)
+  )]
+  d[is.na(Distance), Distance := prep$distance_median]
+  d[is.na(CRSElapsedTime), CRSElapsedTime := prep$elapsed_median]
+  x <- data.table(
+    airline = factor(d$Reporting_Airline, levels = prep$levels$airline),
+    origin = factor(d$Origin, levels = prep$levels$origin),
+    dest_group = factor(fifelse(d$Dest %chin% prep$common_dest, d$Dest, "Other"), levels = prep$levels$dest_group),
+    year = factor(d$Year, levels = prep$levels$year),
+    month = factor(d$Month, levels = prep$levels$month),
+    weekday = factor(prep$levels$weekday[d$DayOfWeek], levels = prep$levels$weekday),
+    month_period = factor(fcase(d$DayofMonth <= 10, "Early", d$DayofMonth <= 20, "Middle", default = "Late"),
+                          levels = c("Early", "Middle", "Late")),
+    dep_period = factor(cut(d$dep_hour, c(0, 6, 12, 18, 24), right = FALSE, labels = c("00-05", "06-11", "12-17", "18-23")),
+                        levels = c("06-11", "00-05", "12-17", "18-23")),
+    arr_period = factor(cut(d$arr_hour, c(0, 6, 12, 18, 24), right = FALSE, labels = c("00-05", "06-11", "12-17", "18-23")),
+                        levels = c("06-11", "00-05", "12-17", "18-23")),
+    distance_1000 = d$Distance / 1000,
+    elapsed_100 = d$CRSElapsedTime / 100,
+    thanksgiving = d$is_thanksgiving_period,
+    year_end = d$is_year_end_period
+  )
+  hq <- list(AA = c("DFW", "DAL"), DL = "ATL", F9 = "DEN", UA = c("ORD", "MDW"))
+  for (a in names(hq)) {
+    x[, (paste0("hq_origin_", a)) := as.integer(d$Reporting_Airline == a & d$Origin %chin% hq[[a]])]
+    x[, (paste0("hq_dest_", a))   := as.integer(d$Reporting_Airline == a & d$Dest %chin% hq[[a]])]
+  }
+  x
+}
+
+cancel_row_scale <- function(x, v) { y <- x; y@x <- y@x * v[y@i + 1L]; y }
+cancel_softplus  <- function(x) pmax(x, 0) + log1p(exp(-abs(x)))
+
+fit_cancel_logistic <- function(formula, x, y, dates, robust = TRUE) {
+  X <- sparse.model.matrix(formula, data = x, drop.unused.levels = FALSE)
+  n <- length(y); p <- ncol(X)
+  b <- setNames(c(qlogis(mean(y)), rep(0, p - 1L)), colnames(X))
+  for (iter in 1:60) {
+    eta <- drop(X %*% b); mu <- plogis(eta); w <- mu * (1 - mu)
+    H <- as.matrix(crossprod(cancel_row_scale(X, sqrt(w))))
+    U <- drop(crossprod(X, y - mu))
+    step <- solve(H, U)
+    current <- sum(cancel_softplus(eta) - y * eta)
+    rate <- 1
+    repeat {
+      candidate <- b + rate * step
+      next_eta <- drop(X %*% candidate)
+      next_loss <- sum(cancel_softplus(next_eta) - y * next_eta)
+      if (next_loss <= current + 1e-8 || rate < 2^-20) break
+      rate <- rate / 2
+    }
+    b <- candidate
+    if (max(abs(rate * step)) < 1e-7 && abs(current - next_loss) < 1e-6) break
+  }
+  eta <- drop(X %*% b); mu <- plogis(eta); w <- mu * (1 - mu)
+  H <- as.matrix(crossprod(cancel_row_scale(X, sqrt(w))))
+  bread <- solve(H); dimnames(bread) <- list(names(b), names(b))
+  res <- list(coefficients = b, formula = formula, columns = colnames(X), vcov_model = bread, n = n, events = sum(y))
+  if (robust) {
+    group <- factor(dates); G <- nlevels(group)
+    A <- sparseMatrix(i = as.integer(group), j = seq_len(n), x = 1, dims = c(G, n))
+    S <- as.matrix(A %*% cancel_row_scale(X, y - mu))
+    meat <- crossprod(S) * G / (G - 1) * (n - 1) / (n - p)
+    res$vcov_cluster <- bread %*% meat %*% bread
+    res$clusters <- G
+  }
+  res
+}
+
+cancel_prob <- function(model, x) {
+  X <- Matrix::sparse.model.matrix(model$formula, data = x, drop.unused.levels = FALSE)
+  plogis(drop(X %*% model$coefficients))
+}
+
+cancel_prob_metrics <- function(y, p) {
+  q <- pmin(pmax(p, 1e-12), 1 - 1e-12); N <- length(y); P <- sum(y); N0 <- N - P
+  auc <- (sum(rank(p, ties.method = "average")[y == 1]) - P * (P + 1) / 2) / (P * N0)
+  tied <- data.table(y = y, p = p)[, .(n = .N, k = sum(y)), by = p][order(-p)]
+  tied[, `:=`(precision = cumsum(k) / cumsum(n), recall = cumsum(k) / P)]
+  ap <- sum(tied$precision * tied$k / P)
+  data.table(
+    observed_rate = mean(y), mean_prediction = mean(p),
+    log_loss = -mean(y * log(q) + (1 - y) * log1p(-q)),
+    brier = mean((y - p)^2), roc_auc = auc, average_precision = ap
+  )
+}
+
+cancel_coef_table <- function(model) {
+  b <- model$coefficients; se <- sqrt(diag(model$vcov_cluster)); df <- model$clusters - 1
+  z <- b / se; crit <- qt(.975, df)
+  a <- data.table(
+    term = names(b), estimate = as.numeric(b), se = se,
+    odds_ratio = exp(b), lower_or = exp(b - crit * se), upper_or = exp(b + crit * se),
+    p_value = 2 * pt(-abs(z), df)
+  )
+  focus <- !grepl("^(\\(Intercept\\)$|origin|dest_group)", a$term)
+  a[, p_BH := NA_real_]; a[focus, p_BH := p.adjust(p_value, "BH")]
+  a[term == "(Intercept)", `:=`(odds_ratio = NA_real_, lower_or = NA_real_, upper_or = NA_real_)]
+  a
+}
+
+cancel_groups <- list(
+  Airline = "airline", Origin = "origin", Destination = "dest_group",
+  Year = "year", Month = "month", Weekday = "weekday", Month_period = "month_period",
+  Departure_period = "dep_period", Arrival_period = "arr_period",
+  Distance = "distance_1000", Scheduled_elapsed = "elapsed_100",
+  Thanksgiving = "thanksgiving", Year_end = "year_end",
+  HQ_origin = paste0("hq_origin_", c("AA", "DL", "F9", "UA")),
+  HQ_destination = paste0("hq_dest_", c("AA", "DL", "F9", "UA"))
+)
+
+cancel_joint_tests <- function(model) {
+  ans <- rbindlist(lapply(names(cancel_groups), function(label) {
+    terms <- cancel_groups[[label]]
+    patterns <- vapply(terms, function(t) if (t %in% c("year", "month")) paste0("^", t, "[0-9]") else paste0("^", t), character(1))
+    ix <- grep(paste(patterns, collapse = "|"), names(model$coefficients))
+    if (length(ix) == 0L) return(NULL)
+    b <- model$coefficients[ix]; V <- model$vcov_cluster[ix, ix, drop = FALSE]; q <- length(ix)
+    F_val <- as.numeric(crossprod(b, solve(V, b))) / q
+    data.table(group = label, F = F_val, df1 = q, df2 = model$clusters - 1L,
+               p_value = pf(F_val, q, model$clusters - 1L, lower.tail = FALSE))
+  }))
+  ans[, p_BH := p.adjust(p_value, method = "BH")]
+  ans
+}
+
+cancel_cal_groups <- function(y, p, dates, groups = 10) {
+  breaks <- unique(as.numeric(quantile(p, seq(0, 1, length.out = groups + 1), type = 1)))
+  group <- as.integer(cut(p, breaks, include.lowest = TRUE))
+  a <- data.table(y = y, p = p, date = dates, group = group)
+  res <- a[, .(flights = .N, cancellations = sum(y), predicted = mean(p), observed = mean(y)), by = group]
+  z <- merge(a[, .(k = sum(y), n = .N), by = .(group, date)], res[, .(group, observed, flights)], by = "group")
+  ses <- z[, .(se = sqrt(sum((k - n * observed)^2) * .N / (.N - 1)) / first(flights), dates = .N), by = group]
+  res <- merge(res, ses, by = "group")
+  res[, `:=`(lower = pmax(0, observed - qt(.975, dates - 1) * se), upper = pmin(1, observed + qt(.975, dates - 1) * se))]
+  res
+}
+
+# Run cancellation pipeline and save figures to a persistent folder
+cancel_out <- "cancel_report_outputs"
+dir.create(cancel_out, showWarnings = FALSE, recursive = TRUE)
+theme_cancel <- function() theme_minimal(base_size = 9.5) + theme(panel.grid.minor = element_blank(), legend.position = "bottom")
+rate_sum <- function(d, by) d[, .(flights = .N, cancellations = sum(Cancelled), rate = mean(Cancelled)), by = by]
+
+cd <- read_cancellation("flights_cleaned.csv")
+c_tr <- cd[split == "train"]; c_val <- cd[split == "validation"]; c_te <- cd[split == "test"]
+c_prep <- learn_cancel_prep(c_tr)
+x_tr <- make_cancel_predictors(c_tr, c_prep)
+x_val <- make_cancel_predictors(c_val, c_prep)
+x_te <- make_cancel_predictors(c_te, c_prep)
+
+# EDA summaries & plots
+c_eda_split   <- rate_sum(cd, "split")
+c_eda_airline <- rate_sum(c_tr, "Reporting_Airline")[order(-rate)]
+c_eda_holiday <- rate_sum(c_tr, c("is_thanksgiving_period", "is_year_end_period"))
+c_eda_reasons <- c_tr[Cancelled == 1, .(cancellations = .N), by = CancellationCode][
+  , `:=`(share = cancellations / sum(cancellations), rate_all = cancellations / nrow(c_tr))
+][order(-cancellations)]
+
+daily_tr <- rate_sum(c_tr, c("FlightDate", "Year"))[order(FlightDate)]
+daily_tr[, rolling := frollsum(cancellations, 7, align = "right") / frollsum(flights, 7, align = "right"), by = Year]
+ggsave(file.path(cancel_out, "01_daily_training.png"),
+       ggplot(daily_tr, aes(FlightDate, rate)) +
+         geom_point(size = 1.2, alpha = .6, color = "#247987") +
+         geom_line(aes(y = rolling), color = "#C16937", linewidth = .65, na.rm = TRUE) +
+         facet_wrap(~Year, scales = "free_x", ncol = 1) +
+         scale_y_continuous(labels = scales::label_percent()) +
+         labs(x = NULL, y = "Daily cancellation rate",
+              caption = "Points: daily rates. Line: trailing 7-day rate (training data).") + theme_cancel(),
+       width = 7.2, height = 4.6, dpi = 150, bg = "white")
+
+dep_bins <- c_tr[, .(flights = .N, cancellations = sum(Cancelled)), by = .(Reporting_Airline, hour = floor(dep_hour))]
+dep_bins[, rate := cancellations / flights]
+dep_bins <- merge(CJ(Reporting_Airline = c("AA", "DL", "F9", "UA"), hour = 0:23), dep_bins, by = c("Reporting_Airline", "hour"), all.x = TRUE)
+ggsave(file.path(cancel_out, "03_dep_clock.png"),
+       ggplot(dep_bins, aes(hour + .5, rate)) +
+         geom_point(size = 1.6, color = "#247987", na.rm = TRUE) +
+         facet_wrap(~Reporting_Airline, ncol = 2) +
+         scale_x_continuous(breaks = seq(0, 24, 3), limits = c(0, 24)) +
+         scale_y_continuous(labels = scales::label_percent()) +
+         labs(x = "Scheduled local departure hour", y = "Cancellation rate") + theme_cancel(),
+       width = 7.0, height = 3.8, dpi = 150, bg = "white")
+
+# Fit Full, Screening, Final, and Baseline models
+full_formula <- reformulate(unique(unlist(cancel_groups, use.names = FALSE)))
+c_full <- fit_cancel_logistic(full_formula, x_tr, c_tr$Cancelled, c_tr$FlightDate)
+c_screen <- cancel_joint_tests(c_full)
+c_screen[, retained := p_BH < 0.05]
+retained_terms <- unique(unlist(cancel_groups[c_screen[retained == TRUE, group]], use.names = FALSE))
+final_formula <- reformulate(retained_terms)
+c_final <- fit_cancel_logistic(final_formula, x_tr, c_tr$Cancelled, c_tr$FlightDate)
+c_base_mod <- fit_cancel_logistic(~1, x_tr, c_tr$Cancelled, c_tr$FlightDate)
+
+c_val_tbl <- rbindlist(lapply(list(Baseline = c_base_mod, Full = c_full, Final = c_final), function(m) {
+  cbind(data.table(Params = length(m$coefficients)), cancel_prob_metrics(c_val$Cancelled, cancel_prob(m, x_val)))
+}), idcol = "Model")
+
+p_te <- cancel_prob(c_final, x_te)
+c_test_tbl <- rbind(
+  cbind(data.table(Model = "Training-rate baseline"), cancel_prob_metrics(c_te$Cancelled, rep(mean(c_tr$Cancelled), nrow(c_te)))),
+  cbind(data.table(Model = "Final"), cancel_prob_metrics(c_te$Cancelled, p_te))
+)
+
+c_ct <- cancel_coef_table(c_final)
+c_groupcal <- cancel_cal_groups(c_te$Cancelled, p_te, c_te$FlightDate)
+c_day <- data.table(date = c_te$FlightDate, y = c_te$Cancelled, p = p_te)[
+  , .(flights = .N, cancellations = sum(y), observed = mean(y), predicted = mean(p)), by = date
+][order(date)]
+
+# Calibration, Daily Test, and Odds-Ratio Plots
+ggsave(file.path(cancel_out, "05_test_calibration.png"),
+       ggplot(c_groupcal, aes(predicted, observed)) +
+         geom_abline(slope = 1, intercept = 0, linetype = 2, color = "grey50") +
+         geom_errorbar(aes(ymin = lower, ymax = upper), width = 0, color = "#247987", alpha = 0.7) +
+         geom_point(size = 2.2, color = "#247987") +
+         scale_x_continuous(labels = scales::label_percent()) +
+         scale_y_continuous(labels = scales::label_percent()) +
+         labs(x = "Mean predicted cancellation probability", y = "Observed cancellation rate") + theme_cancel(),
+       width = 6.5, height = 3.2, dpi = 150, bg = "white")
+
+ggsave(file.path(cancel_out, "06_test_daily.png"),
+       ggplot(c_day, aes(date, observed)) +
+         geom_point(color = "#247987") +
+         geom_line(aes(y = predicted), color = "#C16937") +
+         scale_y_continuous(labels = scales::label_percent()) +
+         labs(x = NULL, y = "Cancellation rate", caption = "Dots: observed rates. Line: mean model predictions (Nov 2025).") + theme_cancel(),
+       width = 6.8, height = 3.0, dpi = 150, bg = "white")
+
+c_focus <- c_ct[term != "(Intercept)" & !grepl("^(origin|dest_group)", term)]
+ggsave(file.path(cancel_out, "04_explanatory_odds_ratios.png"),
+       ggplot(c_focus, aes(odds_ratio, reorder(term, odds_ratio))) +
+         geom_vline(xintercept = 1, linetype = 2, color = "grey60") +
+         geom_errorbar(aes(xmin = lower_or, xmax = upper_or), orientation = "y", width = .2, color = "#247987") +
+         geom_point(color = "#247987") +
+         scale_x_log10() +
+         labs(x = "Adjusted odds ratio (log scale)", y = NULL,
+              caption = "Final model; pointwise 95% intervals clustered by FlightDate.") + theme_cancel(),
+       width = 6.8, height = 4.6, dpi = 150, bg = "white")
+
+# Inline helpers
+c_pct <- function(x, digits = 3) sprintf(paste0("%.", digits, "f%%"), 100 * x)
+c_fmt_or <- function(trm) {
+  z <- c_ct[term == trm]
+  if (nrow(z) == 0L) return("not retained")
+  sprintf("OR = %.2f, 95%% CI [%.2f, %.2f]", z$odds_ratio, z$lower_or, z$upper_or)
+}
+c_top5 <- head(c_day[order(-cancellations, date)], 5L)
+c_other <- c_day[!date %in% c_top5$date]
+c_top5_share <- sum(c_top5$cancellations) / sum(c_day$cancellations)
+c_other_obs  <- sum(c_other$cancellations) / sum(c_other$flights)
+c_other_pred <- sum(c_other$predicted * c_other$flights) / sum(c_other$flights)
+c_cor_de <- cor(c_tr$Distance, c_tr$CRSElapsedTime)
+```
+
 ## Exploratory Patterns of Flight Cancellations
-展示航班取消率在：
 
-- 四家航司（AA, DL, F9, UA）
-- 出发城市/机场
-- 时间维度（年份、月份、星期、时段）
-- 节假日窗口
+Using the cancellation-eligible training partition (`r format(c_eda_split[split == "train", flights], big.mark = ",")` non-diverted flights; overall cancellation rate `r c_pct(c_eda_split[split == "train", rate])`), daily cancellation rates stay near zero on most operating days but exhibit sharp, isolated disruption waves reaching 4%–6%.
 
-的分布与变化规律
+```{r}
+#| label: cancel-eda-plots
+#| fig-align: center
+#| out-width: "92%"
+knitr::include_graphics(file.path(cancel_out, "01_daily_training.png"))
+```
+
+```{r}
+#| label: cancel-dep-clock
+#| fig-align: center
+#| out-width: "88%"
+knitr::include_graphics(file.path(cancel_out, "03_dep_clock.png"))
+```
+
+Hourly cancellation rates vary nonlinearly across airlines, with AA and F9 showing steeper evening departure increases; arrival profiles exhibit similar hourly variation (motivating the four-period clock encoding below). Across carriers, F9 records the highest raw cancellation rate (`r c_pct(c_eda_airline[Reporting_Airline == "F9", rate])`), followed by AA (`r c_pct(c_eda_airline[Reporting_Airline == "AA", rate])`), UA (`r c_pct(c_eda_airline[Reporting_Airline == "UA", rate])`), and DL (`r c_pct(c_eda_airline[Reporting_Airline == "DL", rate])`). The December 20–31 year-end window shows a higher raw rate (`r c_pct(c_eda_holiday[is_year_end_period == 1, rate])`) than regular dates (`r c_pct(c_eda_holiday[is_thanksgiving_period == 0 & is_year_end_period == 0, rate])`), whereas Thanksgiving is lower (`r c_pct(c_eda_holiday[is_thanksgiving_period == 1, rate])`, based on only `r c_eda_holiday[is_thanksgiving_period == 1, cancellations]` training cancellations). Raw own-HQ rates also diverge by carrier—higher for AA at both endpoints, lower for DL and F9, and mixed for UA—indicating no uniform descriptive HQ advantage.
+
+```{r}
+#| label: cancel-airline-holiday-tbl
+a1 <- copy(c_eda_airline)[, .(Group = Reporting_Airline, Flights = flights, Cancelled = cancellations, Rate = c_pct(rate))]
+a2 <- copy(c_eda_holiday)[, .(
+  Group = fcase(is_thanksgiving_period == 1L, "Thanksgiving (+/-3d)",
+                is_year_end_period == 1L, "Year-end (Dec 20-31)",
+                default = "Regular dates"),
+  Flights = flights, Cancelled = cancellations, Rate = c_pct(rate)
+)]
+kable(rbind(a1, a2), booktabs = TRUE, format.args = list(big.mark = ","),
+      caption = "Training-Set Cancellation Rates by Airline and Holiday Window")
+```
 
 ## Binary Classification Modeling & Probability Calibration
 
-- 逻辑回归的特征设定与拟合
-- 报告测试集预测性能
-- 通过概率校准/可靠性分析量化取消概率的不确定性
+We model pre-departure cancellation probability via unpenalized binomial logistic regression:
+$$Y_i \mid \mathbf{x}_i \sim \operatorname{Bernoulli}(p_i), \qquad \log\!\left(\frac{p_i}{1 - p_i}\right) = \beta_0 + \sum_{j=1}^{K}\beta_j x_{ij}.$$
+To prevent post-departure leakage, actual clocks, delays, taxi times, and cancellation codes are excluded. Candidate predictors cover 15 groups: airline (`AA` ref.), 13 origin airports (`ORD` ref.), destination airports (`r length(c_prep$common_dest)` common airports with $n \ge 2{,}000$ in training, plus pooled `Other` to avoid separation), year, month, weekday, within-month period, four 6-hour local departure and arrival periods (`06-11` ref.), scaled distance and scheduled elapsed time ($r = `r round(c_cor_de, 3)`$), holiday windows, and eight carrier-specific origin/destination HQ indicators.
+
+All 15 groups are screened once on training data using date-clustered approximate joint Wald $F$-tests (BH-adjusted $p < 0.05$). Of the 15 groups, `r sum(c_screen$retained)` are retained, while `r paste(gsub("_", " ", c_screen[retained == FALSE, group], fixed = TRUE), collapse = ", ")` are dropped. The refitted `Final` model (`r nrow(c_ct)` parameters) is frozen for both out-of-time evaluation and interpretation.
+
+```{r}
+#| label: cancel-val-test-tbl
+v_tbl <- c_val_tbl[, .(Split = "Oct 2025 (Val)", Model, Params,
+                       Observed = c_pct(observed_rate), Predicted = c_pct(mean_prediction),
+                       `Log loss` = round(log_loss, 5), Brier = round(brier, 5),
+                       AUC = round(roc_auc, 3), AP = round(average_precision, 4))]
+t_tbl <- c_test_tbl[, .(Split = "Nov 2025 (Test)", Model,
+                        Params = fifelse(Model == "Final", nrow(c_ct), 1L),
+                        Observed = c_pct(observed_rate), Predicted = c_pct(mean_prediction),
+                        `Log loss` = round(log_loss, 5), Brier = round(brier, 5),
+                        AUC = round(roc_auc, 3), AP = round(average_precision, 4))]
+kable(rbind(v_tbl, t_tbl), booktabs = TRUE,
+      caption = "Cancellation Model Performance on October Validation and November Test Sets")
+```
+
+In October validation, `Final` outperforms the constant baseline in ranking (AUC `r sprintf("%.3f", c_val_tbl[Model == "Final", roc_auc])` vs. `0.500`) and log loss while reducing parameters from `r c_val_tbl[Model == "Full", Params]` to `r c_val_tbl[Model == "Final", Params]`. On the held-out November 2025 test set, however, the observed cancellation rate (`r c_pct(c_test_tbl[Model == "Final", observed_rate])`) substantially exceeds the mean predicted probability (`r c_pct(c_test_tbl[Model == "Final", mean_prediction])`). Although `Final` retains modest ranking ability (AUC `r sprintf("%.3f", c_test_tbl[Model == "Final", roc_auc])`), systematic underprediction causes worse log loss and Brier score than the training-rate baseline.
+
+```{r}
+#| label: cancel-cal-daily-plots
+#| fig-align: center
+#| out-width: "85%"
+knitr::include_graphics(file.path(cancel_out, "05_test_calibration.png"))
+knitr::include_graphics(file.path(cancel_out, "06_test_daily.png"))
+```
+
+Risk-decile calibration confirms systematic underestimation across bins. The five highest-disruption dates account for `r c_pct(c_top5_share)` of November cancellations, and underestimation persists on the remaining `r nrow(c_other)` days (`r c_pct(c_other_obs)` observed vs. `r c_pct(c_other_pred)` predicted). Notably, during the November 2025 federal government shutdown, the FAA imposed temporary 10% flight reductions across 40 major airports from November 7 to 17 due to ATC staffing constraints—an exogenous shock that schedule-only models cannot anticipate.
 
 ## Relation with Factors & Operational Takeaways
 
-- 各个因素和航班取消的关联
-- 提炼对乘客出行可靠性的核心结论与模型局限性
+```{r}
+#| label: cancel-or-plot
+#| fig-align: center
+#| out-width: "88%"
+knitr::include_graphics(file.path(cancel_out, "04_explanatory_odds_ratios.png"))
+```
+
+Using `FlightDate`-clustered standard errors (`r c_final$clusters` training dates) and BH-adjusted $p < 0.05$ across non-airport contrasts, key conditional associations in the `Final` model include:
+
+* **Scheduled Arrival Time:** Relative to `06–11`, overnight arrivals (`00–05`) carry higher adjusted odds (`r c_fmt_or("arr_period00-05")`), while evening arrivals (`18–23`) show an elevated point estimate (`r c_fmt_or("arr_period18-23")`) that narrowly misses BH significance ($p_{\text{BH}} = 0.054$).
+* **Calendar Windows:** The year-end period is associated with higher odds (`r c_fmt_or("year_end")`), whereas Thanksgiving shows lower estimated odds (`r c_fmt_or("thanksgiving")`) supported by sparse historical events. Year, weekday, and departure period did not pass full-model screening.
+* **Airlines & HQ Deviations:** Relative to AA on non-HQ itineraries, F9 has higher odds (`r c_fmt_or("airlineF9")`), while DL and UA contrasts are not BH-significant. HQ terms capture deviations beyond additive airline and airport effects—positive for AA, negative for DL, and inconclusive for F9 and UA—confirming no universal HQ advantage.
+
+```{r}
+#| label: cancel-reasons-tbl
+r_tbl <- copy(c_eda_reasons)[, .(
+  Reason = fcase(CancellationCode == "A", "A: Carrier",
+                 CancellationCode == "B", "B: Weather",
+                 CancellationCode == "C", "C: National Aviation System",
+                 CancellationCode == "D", "D: Security",
+                 default = as.character(CancellationCode)),
+  Cancellations = cancellations,
+  `Share of Cancellations` = c_pct(share, 1),
+  `Rate Across All Flights` = c_pct(rate_all, 3)
+)]
+kable(r_tbl, booktabs = TRUE, format.args = list(big.mark = ","),
+      caption = "Recorded Training-Set Cancellation Reasons (Excluded from Pre-Departure Prediction)")
+```
+
+**Operational Takeaway & Limitations:** Weather accounts for `r c_pct(c_eda_reasons[CancellationCode == "B", share], 1)` of training cancellations, followed by carrier and NAS disruptions. Because forecast-time weather, ATC staffing restrictions, and aircraft-rotation status are unavailable in static schedules, pre-departure cancellation probabilities should be interpreted as exploratory historical risk baselines rather than calibrated real-time probabilities.
 
 # Departure & Arrival Delay Prediction
-## Pre-Departure Outcome Definitions & Exploratory Delay Patterns
 
-- 交代延误预测特征（强调排除 DepDelay、Taxi等起飞后泄露变量）
-- 样本量
-- 有正负号的出发/到达延误直方图、航司基准均值（AA, DL, F9, UA）
-- 工作日/周末、节假日窗口的原始分布规律
+```{r}
+#| label: delay-setup
+#| include: false
+
+delay_data_dir <- "data"
+delay_read  <- function(name) fread(file.path(delay_data_dir, name))
+delay_label <- function(x) ifelse(x == "DepDelay", "Departure delay", "Arrival delay")
+delay_tab   <- function(x, digits = 2, caption = NULL) {
+  kable(x, digits = digits, booktabs = TRUE, caption = caption, format.args = list(big.mark = ","))
+}
+delay_fig   <- function(name) knitr::include_graphics(file.path("figures", paste0(name, ".png")))
+delay_combine <- function(suffix) {
+  rbindlist(lapply(c("DepDelay", "ArrDelay"), function(t) {
+    x <- delay_read(paste0(t, suffix)); x[, Outcome := delay_label(t)]; x
+  }))
+}
+delay_model_label <- function(x) {
+  map <- c(
+    training_mean = "Training-mean baseline", training_median = "Training-median reference",
+    linear = "Linear regression (OLS)",
+    RF_core_calendar_1 = "Random forest (no HQ, node 80)", RF_core_calendar_2 = "Random forest (no HQ, node 160)",
+    RF_plus_HQ_1 = "Random forest (HQ, node 80)", RF_plus_HQ_2 = "Random forest (HQ, node 160)"
+  )
+  unname(map[x])
+}
+
+delay_test_preds <- setNames(lapply(c("DepDelay", "ArrDelay"), function(t) {
+  x <- delay_read(paste0(t, "_test_predictions.csv"))
+  stopifnot(nrow(x) == 112356L, !anyDuplicated(x$row_id), all(substr(as.character(x$FlightDate), 1, 7) == "2025-11"))
+  x
+}), c("DepDelay", "ArrDelay"))
+
+delay_test_scores <- rbindlist(lapply(names(delay_test_preds), function(t) {
+  x <- delay_test_preds[[t]]; e <- x$predicted_delay_min - x$actual
+  data.table(
+    Outcome = delay_label(t), model = "linear", n = nrow(x),
+    RMSE = sqrt(mean(e^2)), MAE = mean(abs(e)), bias = mean(e),
+    coverage90 = mean(x$actual >= x$lower90 & x$actual <= x$upper90),
+    mean_width90 = mean(x$upper90 - x$lower90)
+  )
+}))
+
+delay_contrasts <- delay_combine("_focus_contrasts.csv")
+```
+
+## Pre-Departure Outcome Definitions, Predictors & Exploratory Patterns
+
+The response variables are signed departure delay (`DepDelay`) and arrival delay (`ArrDelay`), both measured in minutes, where positive values indicate lateness and negative values indicate early pushback or arrival. The analysis covers operated, non-diverted flights with valid delay records, retaining both early flights and extreme right-tail delays. Descriptive summaries use all 997,659 eligible training flights; predictive and explanatory models each use a fixed-seed sample of 100,000 training records, with 50,000 October 1–20 flights for model selection, 42,268 October 21–31 flights for conformal interval calibration, and 112,356 November 2025 flights for held-out testing.
+
+```{r}
+#| label: delay-overall-and-airline
+d_ov <- delay_read("overall_minutes.csv")
+delay_tab(d_ov[, .(Outcome = delay_label(outcome), N = n, Mean = mean, Median = median,
+                   SD = sd, `5th Pct` = p05, `95th Pct` = p95)],
+          caption = "Training-Set Signed Delay Distribution (Minutes)")
+
+d_al <- delay_read("airline_minutes.csv")
+delay_tab(d_al[, .(Outcome = delay_label(outcome), Airline = Reporting_Airline, N = n,
+                   Mean = mean, Median = median, `95th Pct` = p95)],
+          caption = "Unadjusted Training-Set Delay Minutes by Airline")
+```
+
+```{r}
+#| label: delay-signed-fig
+#| fig-align: center
+#| out-width: "90%"
+delay_fig("01_signed_delays")
+```
+
+Mean departure delay is $8.63\text{ min}$ (median $-2\text{ min}$, SD $44.93\text{ min}$) and mean arrival delay is $1.95\text{ min}$ (median $-8\text{ min}$, SD $46.83\text{ min}$). Means substantially exceed medians for both outcomes because a relatively small share of severe delays pulls the averages upward, indicating that mean delay does not describe the typical outcome for an individual flight. Across carriers, DL records the lowest unadjusted means ($5.34$ and $-2.14\text{ min}$) and F9 the highest ($15.47$ and $11.19\text{ min}$), reflecting differences in route networks, airports, and schedules.
+
+Because the prediction setting targets pre-departure forecasting, candidate predictors are strictly restricted to schedule-known information; actual departure/arrival times, realized `DepDelay`, taxi durations, `AirTime`, and recorded delay causes are excluded so that the arrival-delay model is also deployable prior to departure. Numeric imputation, factor levels, and constant-column handling are learned exclusively from the training sample.
+
+| Variable Group | Candidate Variables and Definitions | Selection and Encoding |
+| :--- | :--- | :--- |
+| Airline & airports | Airline, origin airport, destination airport | Control for operating network; category pooling learned from training only |
+| HQ | Whether either endpoint is in the carrier's own HQ area | AA: DFW/DAL; DL: ATL; F9: DEN; UA: ORD/MDW |
+| Weekday | Day of week and weekend indicator | Linear models use weekend to avoid redundancy; forests may use all weekdays |
+| Month & year | Month and year minus 2023 | Numeric trends in linear prediction; categorical factors in explanatory regression |
+| Within-month timing | Day of month and early/middle/late periods | Days 1–10, 11–20, and 21 through month-end |
+| Scheduled clock time | Local scheduled hours and 24-hour sine/cosine harmonics | Retain continuous variation and clock periodicity (`2400` maps to hour `0`) |
+| Finer time bands | Dep: `[00,09)`, `[09,14)`, `[14,24)`; Arr: `[00,03)`, `[03,16)`, `[16,24)` | Data-driven three-band encoding replacing a coarse 12-hour day/night split |
+| Travel windows | Thanksgiving $\pm 3$ days; December 20–31 | Derived from `FlightDate`, including boundary dates |
+| Schedule & metadata | Scheduled elapsed time, distance, and airport elevations | Linear models omit elevation (collinear with airport fixed effects); forests retain it |
 
 ## Time-Band Discovery, Model Selection & Conformal Uncertainty
 
-- 本地起降时刻散点图与动态规划时间段边界
-- 对比均值基准、线性回归（OLS）与随机森林在 10 月验证集和 11 月测试集上的 RMSE/MAE/Bias
-- 基于随机森林分位数构建的 90% 预测区间覆盖率
+```{r}
+#| label: delay-time-scatter
+#| fig-align: center
+#| out-width: "90%"
+delay_fig("07_time_scatter_zoom")
+```
+
+Time-band boundaries were discovered on 2023 training data and evaluated for complexity on 2024 training data (neither October nor November was used). Each candidate band spans at least two hours and contains at least 1,000 discovery records. A one-standard-error rule selects the smallest number of bands among three to six candidates (requiring at least three bands as an interpretability constraint), yielding the frozen three-band definitions above. Sparse overnight observations limit precision, so boundaries should not be treated as abrupt physical thresholds.
+
+Separate conditional-mean models are fitted for departure ($D$) and arrival ($A$) delay:
+$$
+\widehat m_k(X) = \widehat E(Y_k \mid X, \text{eligible operated flight}), \qquad k \in \{D, A\}.
+$$
+Candidates include a training-mean baseline, ordinary least squares (OLS) linear regression, and four 300-tree regression random forests (candidate-variable fraction $0.5$, minimum node sizes $80$ or $160$, with or without explicit HQ indicators). Model selection minimizes RMSE on the October 1–20 validation sample, with MAE and bias reported as diagnostics (the training-median reference does not compete in conditional-mean selection).
+
+```{r}
+#| label: delay-val-tbl
+d_val <- delay_combine("_validation_minutes.csv")[selectable == TRUE]
+delay_tab(d_val[, .(Outcome, `Candidate Model` = delay_model_label(model),
+                    N = n, RMSE, MAE, Bias = bias)], digits = 3,
+          caption = "October 1–20 Validation Performance (N = 50,000 per Outcome)")
+```
+
+**OLS linear regression is selected for both outcomes.** Its prediction structure is:
+$$
+\widehat Y_k = \widehat\beta_{0k}
++ X_{\mathrm{airline,airports,bands}}^{T}\widehat\beta_{1k}
++ X_{\mathrm{calendar}}^{T}\widehat\beta_{2k}
++ X_{\mathrm{clock}}^{T}\widehat\beta_{3k}
++ X_{\mathrm{duration,distance,HQ}}^{T}\widehat\beta_{4k}.
+$$
+Origin/destination airports, airline, within-month period, and time bands use categorical coding learned in training; calendar terms include weekend, numeric month, year minus 2023, day of month, and the two holiday windows; clock terms include scheduled hours at both endpoints and their sine/cosine harmonics. Each outcome has its own coefficient vector. In controlled validation comparisons, learned time bands plus continuous clock terms differ from clock-only or 12-hour day/night encodings by less than $0.005\text{ min}$ in RMSE, indicating that the finer bands primarily aid interpretability rather than driving major accuracy gains.
+
+Individual 90% prediction intervals are constructed from the conditional 5th and 95th percentiles of the random forest with the lowest validation RMSE, followed by split-conformal expansion on the independent October 21–31 calibration set ($42{,}268$ flights). Because these intervals come from a quantile forest rather than the linear point model, they need not be centered on $\widehat Y_k$.
+
+## Held-Out Test Evaluation (November 2025)
+
+The frozen models are evaluated out-of-time on all $112{,}356$ eligible November 2025 flights. Letting $e_i = \widehat y_i - y_i$, point accuracy and systematic bias are measured by:
+$$
+\mathrm{RMSE} = \sqrt{n^{-1}\sum_{i=1}^{n} e_i^2}, \qquad
+\mathrm{MAE}  = n^{-1}\sum_{i=1}^{n} |e_i|, \qquad
+\mathrm{Bias} = n^{-1}\sum_{i=1}^{n} e_i.
+$$
+
+```{r}
+#| label: delay-test-tbl
+d_base <- delay_combine("_test_metrics.csv")[model %in% c("training_mean", "training_median")]
+d_scores <- rbindlist(list(delay_test_scores, d_base), use.names = TRUE, fill = TRUE)
+delay_tab(d_scores[, .(Outcome, Model = delay_model_label(model), N = n, RMSE, MAE,
+                       `Bias (Pred - Act)` = bias,
+                       `Cov90 (%)` = ifelse(is.na(coverage90), NA, 100 * coverage90),
+                       `Width90 (min)` = mean_width90)],
+          caption = "Held-Out November 2025 Test Performance and 90% Interval Calibration")
+```
+
+```{r}
+#| label: delay-airline-test-tbl
+d_al_test <- delay_combine("_test_by_airline.csv")
+delay_tab(d_al_test[, .(Outcome, Airline = airline, N = n, RMSE, MAE, Bias = bias,
+                        `Cov90 (%)` = 100 * coverage90)],
+          caption = "November 2025 Test Diagnostics by Airline")
+```
+
+**Test assessment:** Pre-departure models provide modest guidance on average shifts while individual-flight accuracy remains limited. Departure RMSE is $53.04\text{ min}$ (MAE $23.42\text{ min}$) and arrival RMSE is $55.92\text{ min}$ (MAE $27.09\text{ min}$), improving RMSE over the training-mean baseline by only $1.06\%$ and $1.05\%$. Arrival MAE is slightly worse than the mean baseline ($27.09$ vs. $27.01\text{ min}$), and the training-median reference achieves substantially lower MAE, illustrating the distinction between conditional-mean (RMSE) and absolute-error (MAE) objectives under heavy right tails.
+
+Mean prediction biases are $-4.51\text{ min}$ (departure) and $-5.36\text{ min}$ (arrival), indicating systematic underprediction in November. Nominal 90% conformal intervals cover $87.46\%$ and $86.93\%$ of outcomes with wide average widths ($73.01$ and $87.10\text{ min}$). At the carrier level, F9 exhibits substantially higher error (departure RMSE $71.50\text{ min}$, MAE $34.38\text{ min}$), confirming that aggregate metrics mask substantial carrier heterogeneity.
 
 ## Adjusted Associations: Headquarter Hubs, Schedules & Calendar Effects
+
+Explanatory regressions on 100,000 training flights control jointly for airline, origin and destination airports, categorical year and month, weekend, within-month period, both scheduled time bands, scheduled elapsed time, distance, holiday windows, and airline-specific HQ interactions. Standard errors are clustered across 274 flight dates, with pointwise 95% intervals based on $t_{273}$. For each outcome, 8 HQ terms and 17 airline/calendar/time contrasts form a 25-test family evaluated using Benjamini–Hochberg (BH) adjusted $q < 0.05$.
+
+```{r}
+#| label: delay-hq-tbl
+d_hq <- delay_combine("_HQ_minutes.csv")
+delay_tab(d_hq[, .(Outcome, Airline = airline,
+                   Endpoint = ifelse(endpoint == "origin", "Origin HQ", "Dest HQ"),
+                   `Diff (min)` = estimate, `95% Low` = lower95, `95% High` = upper95,
+                   `BH q` = format.pval(p_BH, digits = 3, eps = 1e-4))],
+          caption = "Adjusted Airline-Specific Headquarter (HQ) Associations")
+```
+
+```{r}
+#| label: delay-key-contrasts-tbl
+d_key <- delay_contrasts[focus %in% c("airline", "time_band", "holiday", "weekend")]
+delay_tab(d_key[, .(Outcome, Comparison = comparison, `Diff (min)` = estimate,
+                    `95% Low` = lower95, `95% High` = upper95,
+                    `BH q` = format.pval(p_BH, digits = 3, eps = 1e-4))],
+          caption = "Adjusted Contrasts for Airline, Scheduled Time Bands, Holiday Windows, and Weekend")
+```
+
+* **Headquarter Hubs:** Origin-HQ indicators are associated with shorter delays for DL ($-8.24\text{ min}$ departure, $-8.98\text{ min}$ arrival) and F9 ($-6.12$ and $-7.48\text{ min}$; all $q < 0.05$), whereas AA and UA origin-HQ associations are inconclusive. At destinations, only DL arrival delay passes BH ($-4.09\text{ min}$, $q = 0.048$). These terms capture deviations beyond additive airline and airport effects and do not establish a causal or universal HQ advantage.
+* **Airlines:** With AA as reference on non-own-HQ itineraries, F9 delays are $+6.63\text{ min}$ (departure) and $+9.35\text{ min}$ (arrival) higher, while UA delays are $-5.59$ and $-5.35\text{ min}$ lower (all $q < 0.05$). DL arrival delay is $-2.98\text{ min}$ lower ($q < 0.05$), while its departure contrast ($-1.43\text{ min}$) is inconclusive. Because airline-specific HQ interactions are included, HQ itineraries require combining main and HQ terms.
+* **Scheduled Time Bands:** Relative to `00:00–09:00` departures, midday (`09:00–14:00`) and afternoon/evening (`14:00–24:00`) departures add $+4.03$ and $+5.53\text{ min}$ to departure delay (and $+3.32$ and $+3.81\text{ min}$ to arrival delay; all $q < 0.05$). Relative to `00:00–03:00` arrivals, `03:00–16:00` arrivals average $-6.14\text{ min}$ lower, while `16:00–24:00` ($-0.97\text{ min}$) is inconclusive. Because band boundaries were explored on training data, these associations remain exploratory.
+* **Calendar, Weekday, Month & Year:** The December 20–31 holiday window adds $+6.50\text{ min}$ to departure delay and $+6.43\text{ min}$ to arrival delay ($q < 0.05$), whereas Thanksgiving and within-month period contrasts do not pass BH. Unadjusted weekend means are slightly higher than weekdays ($9.53$ vs. $8.28\text{ min}$ departure; $2.64$ vs. $1.68\text{ min}$ arrival), but adjusted weekend coefficients ($+1.57$ and $+1.07\text{ min}$) do not pass BH. Across months and years, only November departure ($-2.47\text{ min}$ vs. Sep), October arrival ($-2.71\text{ min}$ vs. Sep), and 2024 arrival ($+1.97\text{ min}$ vs. 2023) meet $q < 0.05$.
+
+Overall, statistical evidence, effect size, and predictive contribution answer different questions: although several schedule and network factors show statistically supported average shifts, pre-departure RMSE improves by only $\approx 1\%$ over a simple baseline with wide uncertainty intervals, underscoring the need to incorporate real-time operational features (such as surface taxi queues examined next) to explain flight-level delay realizations.
 
 
 # Role of Taxi-Out and Taxi-In in Departure and Arrival Delays
 
 ## Surface Taxi Distributions & Delay Correlations
 ```{r}
-#| label: setup
+#| label: taxi_setup
 #| include: false
 
 library(data.table)
