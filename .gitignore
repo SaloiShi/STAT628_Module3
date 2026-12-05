@@ -5,3 +5,9 @@
 stat628_airplanes/
 .DS_Store
 *.csv
+*.rds
+*.zip
+*_cache/
+*_files/
+*.rdb
+*.rdx

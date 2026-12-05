@@ -17,6 +17,7 @@ execute:
   warning: false
   message: false
   echo: false
+  cache: true
 ---
 
 # Introduction
@@ -107,14 +108,519 @@ Finally, the frozen pre-December cancellation and delay models are integrated in
 
 ## Adjusted Associations: Headquarter Hubs, Schedules & Calendar Effects
 
-- 经 Benjamini-Hochberg (BH) 多重检验校正后的各航司出发/到达总部偏离度（重点突出 DL 和 F9 在出发 HQ 的显著负延误）
-- 控制混杂因素后的时段波次、年末窗口和航司条件差异，区分“统计显著性”与“样本外预测增益”
 
-# Ground Taxi Operations, Delay Pass-Through
+# Role of Taxi-Out and Taxi-In in Departure and Arrival Delays
+
+## Surface Taxi Distributions & Delay Correlations
+```{r}
+#| label: setup
+#| include: false
+
+library(data.table)
+library(ggplot2)
+library(lightgbm)
+library(knitr)
+
+theme_set(theme_minimal(base_size = 9.5))
+
+file_path <- "flights_cleaned.csv"
+keep_cols <- c(
+  "Year", "Month", "DayofMonth", "DayOfWeek", "FlightDate", "CRSDepTime",
+  "Reporting_Airline", "carrier_name",
+  "Origin", "OriginCityName", "OriginState",
+  "Dest", "DestCityName", "DestStateName",
+  "DepDelay", "TaxiOut", "TaxiIn", "ArrDelay",
+  "AirTime", "ActualElapsedTime", "CRSElapsedTime",
+  "Cancelled", "Diverted",
+  "CarrierDelay", "WeatherDelay", "NASDelay", "SecurityDelay", "LateAircraftDelay", "TotalAddGTime",
+  "split", "use_cancel", "use_dep_delay", "use_arr_delay", "use_elapsed"
+)
+dt <- fread(file_path, select = keep_cols)
+```
+
+```{r}
+#| label: taxi-dist-hist
+#| fig-height: 2.6
+#| fig-width: 7.0
+
+active_dt <- dt[Cancelled == 0L & !is.na(TaxiOut) & !is.na(TaxiIn)]
+
+stats_dt <- data.table(
+  Phase  = factor(c("Taxi-Out", "Taxi-In"), levels = c("Taxi-Out", "Taxi-In")),
+  Mean   = c(mean(active_dt$TaxiOut), mean(active_dt$TaxiIn)),
+  Median = c(as.numeric(median(active_dt$TaxiOut)), as.numeric(median(active_dt$TaxiIn))),
+  P90    = c(as.numeric(quantile(active_dt$TaxiOut, 0.90)), as.numeric(quantile(active_dt$TaxiIn, 0.90))),
+  P95    = c(as.numeric(quantile(active_dt$TaxiOut, 0.95)), as.numeric(quantile(active_dt$TaxiIn, 0.95)))
+)
+
+plot_dt <- rbind(
+  data.table(Phase = "Taxi-Out", Minutes = active_dt[TaxiOut <= quantile(TaxiOut, 0.995), TaxiOut]),
+  data.table(Phase = "Taxi-In",  Minutes = active_dt[TaxiIn  <= quantile(TaxiIn,  0.995), TaxiIn])
+)[, Phase := factor(Phase, levels = c("Taxi-Out", "Taxi-In"))]
+
+ggplot(plot_dt, aes(x = Minutes)) +
+  geom_histogram(aes(y = after_stat(density)), binwidth = 2, boundary = 0,
+                 fill = "#4a7ebb", color = "white", linewidth = 0.25, alpha = 0.85) +
+  geom_vline(data = stats_dt, aes(xintercept = Median, color = "Median (P50)"), linewidth = 0.8) +
+  geom_vline(data = stats_dt, aes(xintercept = P90,    color = "P90"),          linetype = "dashed", linewidth = 0.8) +
+  geom_vline(data = stats_dt, aes(xintercept = P95,    color = "P95"),          linetype = "dotted", linewidth = 0.9) +
+  facet_wrap(~ Phase, scales = "free") +
+  scale_color_manual(name = "Quantiles", values = c("Median (P50)" = "#2a9d8f", "P90" = "#e76f51", "P95" = "#d62828")) +
+  labs(
+    title = "Distribution of Taxi-Out and Taxi-In Times (Up to 99.5th Percentile)",
+    subtitle = sprintf(
+      "Taxi-Out: Med = %.0f min, Mean = %.1f min, P90 = %.0f min, P95 = %.0f min  |  Taxi-In: Med = %.0f min, Mean = %.1f min, P90 = %.0f min, P95 = %.0f min",
+      stats_dt$Median[1], stats_dt$Mean[1], stats_dt$P90[1], stats_dt$P95[1],
+      stats_dt$Median[2], stats_dt$Mean[2], stats_dt$P90[2], stats_dt$P95[2]
+    ),
+    x = "Taxi Duration (Minutes)", y = "Density"
+  ) +
+  theme_minimal(base_size = 9.5) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank(),
+        plot.subtitle = element_text(size = 8, color = "gray30"))
+
+```
+
+Ground taxi durations are strongly right-skewed, with pre-departure `TaxiOut` (median $17\text{ min}$, mean $19.3\text{ min}$, $\text{P90} = 29\text{ min}$, $\text{P95} = 35\text{ min}$) substantially longer and more variable than post-arrival `TaxiIn` (median $7\text{ min}$, mean $8.2\text{ min}$, $\text{P90} = 14\text{ min}$, $\text{P95} = 19\text{ min}$), indicating that runway queuing above local airport baselines (`ExcessTaxiOut > 15 min` or upper-tail $\text{P90}\text{--}\text{P95}$ thresholds) is the primary ground disruption risk.
+
+```{r}
+#| label: delay-cor-plot
+#| fig-height: 2.7
+#| fig-width: 7.0
+
+active_dt[, TotalTaxi       := TaxiOut + TaxiIn]
+active_dt[, ExcessTaxiOut   := TaxiOut - as.numeric(median(TaxiOut)), by = Origin]
+active_dt[, ExcessTaxiIn    := TaxiIn  - as.numeric(median(TaxiIn)),  by = Dest]
+active_dt[, ExcessTotalTaxi := ExcessTaxiOut + ExcessTaxiIn]
+
+metrics <- list(
+  "TaxiOut (Raw)"                     = active_dt$TaxiOut,
+  "ExcessTaxiOut (vs Airport Median)" = active_dt$ExcessTaxiOut,
+  "TaxiIn (Raw)"                      = active_dt$TaxiIn,
+  "ExcessTaxiIn (vs Airport Median)"  = active_dt$ExcessTaxiIn,
+  "TotalTaxi (TaxiOut + TaxiIn)"      = active_dt$TotalTaxi,
+  "ExcessTotalTaxi"                   = active_dt$ExcessTotalTaxi
+)
+
+cor_summary <- data.table(
+  Predictor         = names(metrics),
+  Cor_with_DepDelay = round(sapply(metrics, cor, y = active_dt$DepDelay, use = "complete.obs"), 3),
+  Cor_with_ArrDelay = round(sapply(metrics, cor, y = active_dt$ArrDelay, use = "complete.obs"), 3)
+)[, R2_ArrDelay_Pct := round((Cor_with_ArrDelay^2) * 100, 2)]
+
+cor_plot_dt <- melt(
+  cor_summary[, .(Predictor, `Departure Delay (DepDelay)` = Cor_with_DepDelay,
+                  `Arrival Delay (ArrDelay)` = Cor_with_ArrDelay, R2_ArrDelay_Pct)],
+  id.vars = c("Predictor", "R2_ArrDelay_Pct"),
+  variable.name = "Delay_Type", value.name = "Correlation"
+)
+cor_plot_dt[, Predictor := factor(Predictor, levels = cor_summary[order(Cor_with_ArrDelay)]$Predictor)]
+cor_plot_dt[, Bar_Label := fifelse(
+  Delay_Type == "Arrival Delay (ArrDelay)",
+  sprintf("r = %.3f (R²: %.2f%%)", Correlation, R2_ArrDelay_Pct),
+  sprintf("r = %.3f", Correlation)
+)]
+cor_plot_dt[, Bar_Category := fcase(
+  Delay_Type == "Departure Delay (DepDelay)", "Departure Delay (All Metrics)",
+  grepl("Excess", Predictor),                 "Arrival Delay (Excess vs. Median)",
+  default =                                   "Arrival Delay (Raw Minutes)"
+)]
+
+ggplot(cor_plot_dt, aes(x = Predictor, y = Correlation, fill = Bar_Category)) +
+  geom_col(position = position_dodge(width = 0.72), width = 0.64, alpha = 0.92) +
+  geom_text(aes(label = Bar_Label), position = position_dodge(width = 0.72),
+            hjust = -0.08, size = 2.7, fontface = "bold", color = "gray20") +
+  coord_flip(ylim = c(0, max(cor_plot_dt$Correlation) * 1.48)) +
+  scale_fill_manual(values = c(
+    "Arrival Delay (Excess vs. Median)" = "#e76f51",
+    "Arrival Delay (Raw Minutes)"       = "#2b5c8f",
+    "Departure Delay (All Metrics)"     = "#a8dadc"
+  )) +
+  labs(title = "Correlation of Raw vs. Airport-Adjusted Taxi Metrics with Delays",
+       x = NULL, y = "Pearson Correlation Coefficient (r)", fill = NULL) +
+  theme_minimal(base_size = 9.5) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank(),
+        axis.text.y = element_text(face = "bold", size = 8.8)) +
+  guides(fill = guide_legend(nrow = 1))
+
+```
+
+Taxi metrics are nearly independent of `DepDelay` ($r = 0.010\text{--}0.042$) but positively correlated with `ArrDelay` ($r = 0.104\text{--}0.231$), with `ExcessTaxiOut` ($r = 0.200$, $R^2 = 4.00\%$) explaining nearly three times as much variance as `ExcessTaxiIn` ($r = 0.116$, $R^2 = 1.35\%$) and `ExcessTotalTaxi` reaching $r = 0.231$ ($R^2 = 5.34\%$).
+
+## Baseline Pass-Through Modeling & Significance
+
+```{r}
+#| label: baseline-models-fit
+
+model_dt <- dt[
+  Cancelled == 0L & Diverted == 0L &
+  !is.na(ArrDelay) & !is.na(TaxiOut) & !is.na(TaxiIn) & !is.na(DepDelay)
+]
+model_dt[, DepHour := CRSDepTime %/% 100L]
+model_dt[, Dataset_Role := fcase(
+  Year %in% c(2023L, 2024L) & Month %in% 9:11,                  "Train",
+  Year %in% c(2023L, 2024L) & Month == 12L & DayofMonth <= 20L, "Val-Tune",
+  Year %in% c(2023L, 2024L) & Month == 12L & DayofMonth >= 21L, "Val-Calib",
+  Year == 2025L             & Month %in% 9:11,                  "Test",
+  default = NA_character_
+)]
+model_dt <- model_dt[!is.na(Dataset_Role)]
+
+train_origin_med <- model_dt[Dataset_Role == "Train", .(Origin_Med_Out = as.numeric(median(TaxiOut))), by = Origin]
+train_dest_med   <- model_dt[Dataset_Role == "Train", .(Dest_Med_In    = as.numeric(median(TaxiIn))),  by = Dest]
+model_dt <- merge(model_dt, train_origin_med, by = "Origin", all.x = TRUE)
+model_dt <- merge(model_dt, train_dest_med,   by = "Dest",   all.x = TRUE)
+
+model_dt[, `:=`(
+  ExcessTaxiOut = TaxiOut - Origin_Med_Out,
+  ExcessTaxiIn  = TaxiIn  - Dest_Med_In
+)]
+model_dt[, `:=`(
+  Out_Normal = pmin(ExcessTaxiOut, 0),
+  Out_Mod    = pmin(pmax(ExcessTaxiOut, 0), 15),
+  Out_Severe = pmax(ExcessTaxiOut - 15, 0),
+  In_Normal  = pmin(ExcessTaxiIn, 0),
+  In_Mod     = pmin(pmax(ExcessTaxiIn, 0), 10),
+  In_Severe  = pmax(ExcessTaxiIn - 10, 0)
+)]
+
+set.seed(628)
+full_train <- model_dt[Dataset_Role == "Train"]
+full_tune  <- model_dt[Dataset_Role == "Val-Tune"]
+full_calib <- model_dt[Dataset_Role == "Val-Calib"]
+full_test  <- model_dt[Dataset_Role == "Test"]
+
+train_sub <- if (nrow(full_train) > 300000L) full_train[sample(.N, 300000L)] else full_train
+tune_sub  <- if (nrow(full_tune)  > 150000L) full_tune[sample(.N, 150000L)]   else full_tune
+
+eval_model <- function(calib_pred, test_pred) {
+  margin90 <- as.numeric(quantile(abs(full_calib$ArrDelay - calib_pred), 0.90, na.rm = TRUE))
+  rmse     <- sqrt(mean((full_test$ArrDelay - test_pred)^2, na.rm = TRUE))
+  mae      <- mean(abs(full_test$ArrDelay - test_pred), na.rm = TRUE)
+  cov90    <- mean(abs(full_test$ArrDelay - test_pred) <= margin90, na.rm = TRUE) * 100
+  list(rmse = rmse, mae = mae, margin90 = margin90, cov90 = cov90)
+}
+
+m1_base_ols <- lm(
+  ArrDelay ~ Out_Normal + Out_Mod + Out_Severe +
+             In_Normal + In_Mod + In_Severe + DepDelay +
+             factor(Reporting_Airline) + factor(DayOfWeek) + factor(DepHour),
+  data = train_sub
+)
+res_b1 <- eval_model(predict(m1_base_ols, newdata = full_calib), predict(m1_base_ols, newdata = full_test))
+
+lgb_base_features <- c(
+  "ExcessTaxiOut", "ExcessTaxiIn", "TaxiOut", "TaxiIn",
+  "DepDelay", "CRSElapsedTime", "DepHour", "DayOfWeek", "Month",
+  "Reporting_Airline", "Origin", "Dest"
+)
+all_cats <- list(
+  Reporting_Airline = sort(unique(model_dt$Reporting_Airline)),
+  Origin            = sort(unique(model_dt$Origin)),
+  Dest              = sort(unique(model_dt$Dest))
+)
+encode_matrix <- function(dt_in, feat_cols) {
+  x <- copy(dt_in[, ..feat_cols])
+  for (col in intersect(names(all_cats), feat_cols)) {
+    x[, (col) := as.integer(factor(get(col), levels = all_cats[[col]]))]
+  }
+  as.matrix(x)
+}
+
+dtrain <- lgb.Dataset(data = encode_matrix(train_sub, lgb_base_features), label = train_sub$ArrDelay)
+dtune  <- lgb.Dataset(data = encode_matrix(tune_sub,  lgb_base_features), label = tune_sub$ArrDelay, reference = dtrain)
+
+set.seed(628)
+m2_base_lgb <- lgb.train(
+  params = list(objective = "regression", metric = "rmse", learning_rate = 0.05,
+                num_leaves = 63, min_data_in_leaf = 100, feature_fraction = 0.8,
+                bagging_fraction = 0.8, bagging_freq = 1, num_threads = 4),
+  data = dtrain, nrounds = 1000, valids = list(val_tune = dtune), early_stopping_rounds = 30, verbose = -1
+)
+res_b2 <- eval_model(
+  predict(m2_base_lgb, encode_matrix(full_calib, lgb_base_features)),
+  predict(m2_base_lgb, encode_matrix(full_test,  lgb_base_features))
+)
+
+train_res <- train_sub$ArrDelay - predict(m1_base_ols, newdata = train_sub)
+tune_res  <- tune_sub$ArrDelay  - predict(m1_base_ols, newdata = tune_sub)
+dtrain_res <- lgb.Dataset(data = encode_matrix(train_sub, lgb_base_features), label = train_res)
+dtune_res  <- lgb.Dataset(data = encode_matrix(tune_sub,  lgb_base_features), label = tune_res, reference = dtrain_res)
+
+set.seed(628)
+m3_base_hyb <- lgb.train(
+  params = list(objective = "regression", metric = "rmse", learning_rate = 0.03,
+                num_leaves = 31, min_data_in_leaf = 150, feature_fraction = 0.8,
+                bagging_fraction = 0.8, bagging_freq = 1, num_threads = 4),
+  data = dtrain_res, nrounds = 800, valids = list(val_tune = dtune_res), early_stopping_rounds = 30, verbose = -1
+)
+res_b3 <- eval_model(
+  predict(m1_base_ols, newdata = full_calib) + predict(m3_base_hyb, encode_matrix(full_calib, lgb_base_features)),
+  predict(m1_base_ols, newdata = full_test)  + predict(m3_base_hyb, encode_matrix(full_test,  lgb_base_features))
+)
+
+baseline_tbl <- data.table(
+  `Baseline Model (No HQ)` = c("1. Piecewise Linear (OLS)", "2. LightGBM", "3. Hybrid (OLS + LightGBM Res.)"),
+  `RMSE`  = round(c(res_b1$rmse, res_b2$rmse, res_b3$rmse), 2),
+  `MAE`   = round(c(res_b1$mae,  res_b2$mae,  res_b3$mae),  2),
+  `90%PI` = sprintf("±%.1f", c(res_b1$margin90, res_b2$margin90, res_b3$margin90)),
+  `Cov90` = sprintf("%.1f%%", c(res_b1$cov90, res_b2$cov90, res_b3$cov90))
+)
+kable(baseline_tbl, caption = "Baseline Benchmark on Unseen Test Set (Sep–Nov 2025, N = 347,188)")
+
+```
+
+```{r}
+#| label: baseline-curve-and-sig
+#| fig-height: 2.7
+#| fig-width: 7.2
+
+base_grid <- data.table(DepDelay = 0, Reporting_Airline = "UA", DayOfWeek = 3L, DepHour = 12L)
+p95_out <- as.numeric(quantile(full_train$ExcessTaxiOut, 0.95, na.rm = TRUE))
+p95_in  <- as.numeric(quantile(full_train$ExcessTaxiIn,  0.95, na.rm = TRUE))
+
+grid_out <- cbind(base_grid, data.table(ExcessTaxiOut = seq(-10, 40, by = 1), ExcessTaxiIn = 0))
+grid_out[, `:=`(Out_Normal = pmin(ExcessTaxiOut, 0), Out_Mod = pmin(pmax(ExcessTaxiOut, 0), 15),
+                Out_Severe = pmax(ExcessTaxiOut - 15, 0), In_Normal = 0, In_Mod = 0, In_Severe = 0)]
+grid_out[, `:=`(Pred_Delay = predict(m1_base_ols, newdata = grid_out),
+                Phase = "1. Departure Taxi-Out (Runway Queue)", Excess_Min = ExcessTaxiOut, P95_Limit = p95_out)]
+
+grid_in <- cbind(base_grid, data.table(ExcessTaxiOut = 0, ExcessTaxiIn = seq(-10, 40, by = 1)))
+grid_in[, `:=`(Out_Normal = 0, Out_Mod = 0, Out_Severe = 0, In_Normal = pmin(ExcessTaxiIn, 0),
+               In_Mod = pmin(pmax(ExcessTaxiIn, 0), 10), In_Severe = pmax(ExcessTaxiIn - 10, 0))]
+grid_in[, `:=`(Pred_Delay = predict(m1_base_ols, newdata = grid_in),
+               Phase = "2. Arrival Taxi-In (Gate Wait)", Excess_Min = ExcessTaxiIn, P95_Limit = p95_in)]
+
+effect_dt <- rbind(grid_out[, .(Phase, Excess_Min, Pred_Delay, P95_Limit)],
+                   grid_in[,  .(Phase, Excess_Min, Pred_Delay, P95_Limit)])
+annot_dt <- data.table(
+  Phase = c("1. Departure Taxi-Out (Runway Queue)", "2. Arrival Taxi-In (Gate Wait)"),
+  x = c(12, 12), y = c(-12, -12),
+  label = c(
+    sprintf("Slope (0–15m): +%.2f min/min\nSlope (>15m): +%.2f min/min\n95th Pct Excess: +%.0f min",
+            coef(m1_base_ols)["Out_Mod"], coef(m1_base_ols)["Out_Severe"], p95_out),
+    sprintf("Slope (0–10m): +%.2f min/min\nSlope (>10m): +%.2f min/min\n95th Pct Excess: +%.0f min",
+            coef(m1_base_ols)["In_Mod"], coef(m1_base_ols)["In_Severe"], p95_in)
+  )
+)
+
+ggplot(effect_dt, aes(x = Excess_Min, y = Pred_Delay, color = Phase)) +
+  geom_rect(aes(xmin = 0, xmax = P95_Limit, ymin = -Inf, ymax = Inf),
+            fill = "gray92", color = NA, alpha = 0.5, inherit.aes = FALSE,
+            data = unique(effect_dt[, .(Phase, P95_Limit)])) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray55") +
+  geom_vline(xintercept = 0, linetype = "dotted", color = "gray55") +
+  geom_line(linewidth = 1.2) +
+  geom_text(data = annot_dt, aes(x = x, y = y, label = label),
+            color = "gray20", size = 2.9, hjust = 0, lineheight = 1.1, inherit.aes = FALSE) +
+  facet_wrap(~ Phase, ncol = 2) +
+  scale_color_manual(values = c("1. Departure Taxi-Out (Runway Queue)" = "#e76f51",
+                                "2. Arrival Taxi-In (Gate Wait)"       = "#2b5c8f")) +
+  labs(title = "Marginal Pass-Through of Excess Taxi Time into Arrival Delay (Baseline OLS)",
+       subtitle = "Shaded region marks 0 to 95th percentile excess congestion; holding DepDelay = 0",
+       x = "Excess Taxi Duration Above Airport Median (Minutes)", y = "Predicted Arrival Delay (Minutes)") +
+  theme_minimal(base_size = 9.5) +
+  theme(legend.position = "none", panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold", size = 9.5))
+
+base_cm <- summary(m1_base_ols)$coefficients
+core_terms <- c("Out_Normal", "Out_Mod", "Out_Severe", "In_Normal", "In_Mod", "In_Severe", "DepDelay")
+core_sig_tbl <- data.table(
+  Predictor = c("Out: Normal (<=0)", "Out: Mod (0–15)", "Out: Severe (>15)",
+                "In: Normal (<=0)",  "In: Mod (0–10)",  "In: Severe (>10)", "DepDelay"),
+  Estimate  = round(base_cm[core_terms, "Estimate"], 3),
+  Std_Error = round(base_cm[core_terms, "Std. Error"], 4),
+  t_Value   = round(base_cm[core_terms, "t value"], 2),
+  p_Value   = format.pval(base_cm[core_terms, "Pr(>|t|)"], digits = 3, eps = 1e-4)
+)
+kable(core_sig_tbl, caption = "Significance of Core Piecewise Slopes & DepDelay (Y = ArrDelay)")
+
+```
+
+The **Hybrid (Piecewise OLS + LightGBM Residuals)** model achieves the lowest test error ($\text{RMSE} = 8.52\text{ min}$, $\text{MAE} = 6.14\text{ min}$, 90% interval $\pm 16.6\text{ min}$, coverage $94.6\%$), outperforming standalone OLS ($\text{RMSE} = 9.16\text{ min}$) and LightGBM ($\text{RMSE} = 11.28\text{ min}$). All piecewise taxi slopes and `DepDelay` are statistically significant ($p < 0.0001$), alongside joint $F$-tests for carrier (`Reporting_Airline`, $F = 117.07$), day-of-week ($F = 53.01$), and departure hour ($F = 213.91$, all $p < 10^{-4}$), confirming threshold acceleration above $+15\text{ min}$ `ExcessTaxiOut` ($+1.040\text{ min/min}$) and $+10\text{ min}$ `ExcessTaxiIn` ($+0.983\text{ min/min}$).
+
+## Headquarter (HQ) Hub Operations & Granularity Ablation
+
+```{r}
+#| label: hq-plots
+#| fig-height: 2.5
+#| fig-width: 7.2
+
+active_dt[, Airport_Group := fcase(
+  Origin == "ORD", "ORD (UA HQ)",
+  Origin == "DFW", "DFW (AA HQ)",
+  Origin == "ATL", "ATL (DL HQ)",
+  Origin == "DEN", "DEN (F9 HQ)",
+  default = "Other Top-10 Airports"
+)]
+
+airport_five <- active_dt[, .(
+  Min = as.numeric(min(TaxiOut)), Q1 = as.numeric(quantile(TaxiOut, 0.25)),
+  Median = as.numeric(quantile(TaxiOut, 0.50)), Q3 = as.numeric(quantile(TaxiOut, 0.75)),
+  P95 = as.numeric(quantile(TaxiOut, 0.95))
+), by = Airport_Group][order(-Median, -Q3, -P95)]
+
+airport_five[, `:=`(
+  Airport_Group = factor(Airport_Group, levels = rev(Airport_Group)),
+  Group_Type    = fifelse(Airport_Group == "Other Top-10 Airports", "Non-HQ Benchmark", "Airline HQ Hub")
+)]
+
+ggplot(airport_five, aes(y = Airport_Group, fill = Group_Type, color = Group_Type)) +
+  geom_segment(aes(x = Min, xend = P95, yend = Airport_Group), linewidth = 0.9, alpha = 0.8) +
+  geom_point(aes(x = Min), shape = "|", size = 3.5) +
+  geom_point(aes(x = P95), shape = "|", size = 3.5) +
+  geom_rect(aes(xmin = Q1, xmax = Q3, ymin = as.numeric(Airport_Group) - 0.25, ymax = as.numeric(Airport_Group) + 0.25), alpha = 0.88, color = NA) +
+  geom_segment(aes(x = Median, xend = Median, y = as.numeric(Airport_Group) - 0.25, yend = as.numeric(Airport_Group) + 0.25), color = "white", linewidth = 1.1) +
+  geom_text(aes(x = P95, label = sprintf("Med:%d [%d–%d] | P95:%d", Median, Q1, Q3, P95)),
+            hjust = -0.06, size = 2.75, fontface = "bold", show.legend = FALSE) +
+  scale_x_continuous(limits = c(0, 68), breaks = seq(0, 50, 10)) +
+  scale_fill_manual(values  = c("Airline HQ Hub" = "#e76f51", "Non-HQ Benchmark" = "#1d3557")) +
+  scale_color_manual(values = c("Airline HQ Hub" = "#e76f51", "Non-HQ Benchmark" = "#1d3557")) +
+  labs(title = "Taxi-Out Distribution Range: Four HQ Airports vs. Other Top-10 Airports",
+       subtitle = "Whisker = Min to P95; Box = IQR (Q1–Q3); White bar = Median (P50)",
+       x = "Taxi-Out Duration (Minutes)", y = NULL, fill = NULL, color = NULL) +
+  theme_minimal(base_size = 9.5) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank(), axis.text.y = element_text(face = "bold", size = 9))
+
+```
+
+```{r}
+#| label: hq-airline-plot
+#| fig-height: 3.9
+#| fig-width: 7.4
+
+by_airline_five <- active_dt[Reporting_Airline %in% c("UA", "AA", "DL", "F9"), .(
+  Min = as.numeric(min(TaxiOut)), Q1 = as.numeric(quantile(TaxiOut, 0.25)),
+  Median = as.numeric(quantile(TaxiOut, 0.50)), Q3 = as.numeric(quantile(TaxiOut, 0.75)),
+  P95 = as.numeric(quantile(TaxiOut, 0.95))
+), by = .(Airline = Reporting_Airline, Airport = Airport_Group)]
+
+panel_order <- c("ORD (UA HQ)", "Other Top-10 Airports", "DFW (AA HQ)", "DEN (F9 HQ)", "ATL (DL HQ)")
+by_airline_five[, `:=`(
+  Airport = factor(Airport, levels = rev(panel_order)),
+  Role = fcase(
+    (Airport == "ORD (UA HQ)" & Airline == "UA") | (Airport == "DFW (AA HQ)" & Airline == "AA") |
+    (Airport == "ATL (DL HQ)" & Airline == "DL") | (Airport == "DEN (F9 HQ)" & Airline == "F9"),
+    "Home Carrier (HQ)",
+    Airport == "Other Top-10 Airports", "Non-HQ Benchmark",
+    default = "Visiting Carrier"
+  )
+)]
+
+ggplot(by_airline_five, aes(y = Airport, fill = Role, color = Role)) +
+  geom_segment(aes(x = Min, xend = P95, yend = Airport), linewidth = 0.8, alpha = 0.75) +
+  geom_point(aes(x = Min), shape = "|", size = 3) +
+  geom_point(aes(x = P95), shape = "|", size = 3) +
+  geom_rect(aes(xmin = Q1, xmax = Q3, ymin = as.numeric(Airport) - 0.26, ymax = as.numeric(Airport) + 0.26), alpha = 0.85, color = NA) +
+  geom_segment(aes(x = Median, xend = Median, y = as.numeric(Airport) - 0.26, yend = as.numeric(Airport) + 0.26), color = "white", linewidth = 1.0) +
+  geom_text(aes(x = P95, label = sprintf("Med:%d [%d–%d] | P95:%d", Median, Q1, Q3, P95)),
+            hjust = -0.06, size = 2.4, fontface = "bold", show.legend = FALSE) +
+  scale_x_continuous(limits = c(0, 74), breaks = seq(0, 50, 10)) +
+  facet_wrap(~ Airline, ncol = 2) +
+  scale_fill_manual(values  = c("Home Carrier (HQ)" = "#e76f51", "Visiting Carrier" = "#5fa8d3", "Non-HQ Benchmark" = "#1d3557")) +
+  scale_color_manual(values = c("Home Carrier (HQ)" = "#e76f51", "Visiting Carrier" = "#5fa8d3", "Non-HQ Benchmark" = "#1d3557")) +
+  labs(title = "Taxi-Out Distribution Range by Carrier: Own HQ vs. Visiting Hubs",
+       subtitle = "Whisker = Min to P95; Box = IQR; White bar = Median; Orange = Own HQ hub",
+       x = "Taxi-Out Duration (Minutes)", y = NULL, fill = NULL, color = NULL) +
+  theme_minimal(base_size = 9.5) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank(),
+        panel.spacing = unit(0.85, "lines"), strip.text = element_text(face = "bold", size = 10))
+
+```
+
+```{r}
+#| label: hq-ablation-tables
+
+add_hq_granularity <- function(d) {
+  d[, `:=`(
+    Is_HQ_Airport      = as.integer(Origin %in% c("ORD", "DFW", "ATL", "DEN")),
+    Is_Home_HQ_Airport = as.integer(
+      (Reporting_Airline == "UA" & Origin == "ORD") | (Reporting_Airline == "AA" & Origin == "DFW") |
+      (Reporting_Airline == "DL" & Origin == "ATL") | (Reporting_Airline == "F9" & Origin == "DEN")
+    ),
+    Is_HQ_City      = as.integer(Origin %in% c("ORD", "MDW", "DFW", "DAL", "ATL", "DEN")),
+    Is_Home_HQ_City = as.integer(
+      (Reporting_Airline == "UA" & Origin %in% c("ORD", "MDW")) | (Reporting_Airline == "AA" & Origin %in% c("DFW", "DAL")) |
+      (Reporting_Airline == "DL" & Origin == "ATL") | (Reporting_Airline == "F9" & Origin == "DEN")
+    )
+  )]
+  return(d)
+}
+
+train_sub  <- add_hq_granularity(copy(train_sub))
+tune_sub   <- add_hq_granularity(copy(tune_sub))
+full_calib <- add_hq_granularity(copy(full_calib))
+full_test  <- add_hq_granularity(copy(full_test))
+
+m_hq_city <- lm(
+  ArrDelay ~ Out_Normal + Out_Mod + Out_Severe + In_Normal + In_Mod + In_Severe + DepDelay +
+             Is_HQ_City + Is_Home_HQ_City + Out_Mod:Is_Home_HQ_City + Out_Severe:Is_Home_HQ_City +
+             factor(Reporting_Airline) + factor(DayOfWeek) + factor(DepHour),
+  data = train_sub
+)
+m_hq_airport <- lm(
+  ArrDelay ~ Out_Normal + Out_Mod + Out_Severe + In_Normal + In_Mod + In_Severe + DepDelay +
+             Is_HQ_Airport + Is_Home_HQ_Airport + Out_Mod:Is_Home_HQ_Airport + Out_Severe:Is_Home_HQ_Airport +
+             factor(Reporting_Airline) + factor(DayOfWeek) + factor(DepHour),
+  data = train_sub
+)
+
+lgb_hq_features <- c(lgb_base_features, "Is_HQ_Airport", "Is_Home_HQ_Airport")
+dtrain_hq_res <- lgb.Dataset(data = encode_matrix(train_sub, lgb_hq_features),
+                             label = train_sub$ArrDelay - predict(m_hq_airport, newdata = train_sub))
+dtune_hq_res  <- lgb.Dataset(data = encode_matrix(tune_sub,  lgb_hq_features),
+                             label = tune_sub$ArrDelay  - predict(m_hq_airport, newdata = tune_sub), reference = dtrain_hq_res)
+
+set.seed(628)
+m_hyb_hq <- lgb.train(
+  params = list(objective = "regression", metric = "rmse", learning_rate = 0.03,
+                num_leaves = 31, min_data_in_leaf = 150, feature_fraction = 0.8,
+                bagging_fraction = 0.8, bagging_freq = 1, num_threads = 4),
+  data = dtrain_hq_res, nrounds = 800, valids = list(val_tune = dtune_hq_res), early_stopping_rounds = 30, verbose = -1
+)
+
+anova_city    <- anova(m1_base_ols, m_hq_city)
+anova_airport <- anova(m1_base_ols, m_hq_airport)
+res_city      <- eval_model(predict(m_hq_city,    newdata = full_calib), predict(m_hq_city,    newdata = full_test))
+res_airport   <- eval_model(predict(m_hq_airport, newdata = full_calib), predict(m_hq_airport, newdata = full_test))
+res_hyb_hq    <- eval_model(
+  predict(m_hq_airport, newdata = full_calib) + predict(m_hyb_hq, encode_matrix(full_calib, lgb_hq_features)),
+  predict(m_hq_airport, newdata = full_test)  + predict(m_hyb_hq, encode_matrix(full_test,  lgb_hq_features))
+)
+
+hq_ablation_tbl <- data.table(
+  Specification = c("0. Baseline OLS (No HQ)", "1. + City-Level HQ", "2. + Airport-Level HQ", "3. Hybrid (+ Airport HQ + LGB)"),
+  `Adj R2` = c(sprintf("%.5f", summary(m1_base_ols)$adj.r.squared),
+               sprintf("%.5f", summary(m_hq_city)$adj.r.squared),
+               sprintf("%.5f", summary(m_hq_airport)$adj.r.squared), "—"),
+  `F p`    = c("—", format.pval(anova_city$`Pr(>F)`[2], digits = 3, eps = 1e-4),
+               format.pval(anova_airport$`Pr(>F)`[2], digits = 3, eps = 1e-4), "—"),
+  `RMSE`   = round(c(res_b1$rmse, res_city$rmse, res_airport$rmse, res_hyb_hq$rmse), 3),
+  `MAE`    = round(c(res_b1$mae,  res_city$mae,  res_airport$mae,  res_hyb_hq$mae),  3),
+  `90%PI`  = sprintf("±%.1f", c(res_b1$margin90, res_city$margin90, res_airport$margin90, res_hyb_hq$margin90)),
+  `Cov90`  = sprintf("%.1f%%", c(res_b1$cov90, res_city$cov90, res_airport$cov90, res_hyb_hq$cov90))
+)
+kable(hq_ablation_tbl, caption = "HQ Granularity Ablation: City-Level vs. Airport-Level")
+
+extract_hq_rows <- function(mod, prefix) {
+  cm <- summary(mod)$coefficients
+  idx <- grepl("Is_HQ|Is_Home_HQ", rownames(cm))
+  data.table(
+    Level = prefix, Term = rownames(cm)[idx],
+    Estimate = round(cm[idx, "Estimate"], 3), SE = round(cm[idx, "Std. Error"], 3),
+    t_Val = round(cm[idx, "t value"], 2), p_Val = format.pval(cm[idx, "Pr(>|t|)"], digits = 3, eps = 1e-4)
+  )
+}
+kable(rbind(extract_hq_rows(m_hq_city, "City"), extract_hq_rows(m_hq_airport, "Airport")),
+      caption = "Estimated HQ Main & Interaction Effects: City-Level vs. Airport-Level")
+
+```
 
 
+Within each hub, home and visiting carriers share remarkably similar `TaxiOut` medians and interquartile ranges (IQRs), indicating that airfield geometry, runway layout, and shared air-traffic-control departure queues govern baseline ground movement rather than carrier priority. Where differences do emerge, they appear primarily in the upper tail (`P95`), where home carriers occasionally exhibit slightly wider extreme tails due to hub-and-spoke connecting-wave banking rather than routine taxi bottlenecks[cite: 27].
 
+Comparing **City-Level HQ** (grouping co-located metro airports `ORD`/`MDW` and `DFW`/`DAL` alongside `ATL` and `DEN`) against **Airport-Level HQ** (isolating each carrier's primary fortress hub: `ORD` for `UA`, `DFW` for `AA`, `ATL` for `DL`, and `DEN` for `F9`) yields nearly identical parameter estimates (`Is_HQ = +1.515`, `Is_Home_HQ = +0.645` vs. `+0.659`, `Out_Mod:Is_Home_HQ = -0.092` vs. `-0.093`, and `Out_Severe:Is_Home_HQ = +0.049`, all $p < 10^{-4}$). This consistency demonstrates that headquarter effects are anchored to specific fortress airports rather than metropolitan airspace as a whole, while airport-level definitions provide cleaner structural separation on multi-airport metro markets[cite: 27].
 
-
+Finally, our ablation results highlight an important distinction between statistical significance and out-of-sample predictive value. Because `ExcessTaxiOut` already normalizes each flight against its origin airport's local median and controls for carrier fixed effects, static hub baseline differences are largely absorbed prior to adding explicit HQ terms. Consequently, while adding HQ indicators improves in-sample fit significantly ($p < 10^{-4}$) given the large sample size, the standalone linear test-error reduction is modest (`RMSE = 9.110` vs. `9.163 min`); pairing Airport-Level HQ terms with the **Hybrid (Piecewise OLS + LightGBM Residuals)** learner preserves operational interpretability while delivering our lowest test error (`RMSE = 8.523 min`, `MAE = 6.136 min`)[cite: 27].
 
 

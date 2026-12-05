@@ -1,0 +1,947 @@
+% Options for packages loaded elsewhere
+\PassOptionsToPackage{unicode}{hyperref}
+\PassOptionsToPackage{hyphens}{url}
+\documentclass[
+  11pt,
+]{article}
+\usepackage{xcolor}
+\usepackage[margin=0.85in]{geometry}
+\usepackage{amsmath,amssymb}
+\setcounter{secnumdepth}{5}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage[utf8]{inputenc}
+  \usepackage{textcomp} % provide euro and other symbols
+\else % if luatex or xetex
+  \usepackage{unicode-math} % this also loads fontspec
+  \defaultfontfeatures{Scale=MatchLowercase}
+  \defaultfontfeatures[\rmfamily]{Ligatures=TeX,Scale=1}
+\fi
+\usepackage{lmodern}
+\ifPDFTeX\else
+  % xetex/luatex font selection
+\fi
+% Use upquote if available, for straight quotes in verbatim environments
+\IfFileExists{upquote.sty}{\usepackage{upquote}}{}
+\IfFileExists{microtype.sty}{% use microtype if available
+  \usepackage[]{microtype}
+  \UseMicrotypeSet[protrusion]{basicmath} % disable protrusion for tt fonts
+}{}
+\makeatletter
+\@ifundefined{KOMAClassName}{% if non-KOMA class
+  \IfFileExists{parskip.sty}{%
+    \usepackage{parskip}
+  }{% else
+    \setlength{\parindent}{0pt}
+    \setlength{\parskip}{6pt plus 2pt minus 1pt}}
+}{% if KOMA class
+  \KOMAoptions{parskip=half}}
+\makeatother
+\usepackage{longtable,booktabs,array}
+\newcounter{none} % for unnumbered tables
+\usepackage{calc} % for calculating minipage widths
+% Correct order of tables after \paragraph or \subparagraph
+\usepackage{etoolbox}
+\makeatletter
+\patchcmd\longtable{\par}{\if@noskipsec\mbox{}\fi\par}{}{}
+\makeatother
+% Allow footnotes in longtable head/foot
+\IfFileExists{footnotehyper.sty}{\usepackage{footnotehyper}}{\usepackage{footnote}}
+\makesavenoteenv{longtable}
+\usepackage{graphicx}
+\makeatletter
+\newsavebox\pandoc@box
+\newcommand*\pandocbounded[1]{% scales image to fit in text height/width
+  \sbox\pandoc@box{#1}%
+  \Gscale@div\@tempa{\textheight}{\dimexpr\ht\pandoc@box+\dp\pandoc@box\relax}%
+  \Gscale@div\@tempb{\linewidth}{\wd\pandoc@box}%
+  \ifdim\@tempb\p@<\@tempa\p@\let\@tempa\@tempb\fi% select the smaller of both
+  \ifdim\@tempa\p@<\p@\scalebox{\@tempa}{\usebox\pandoc@box}%
+  \else\usebox{\pandoc@box}%
+  \fi%
+}
+% Set default figure placement to htbp
+\def\fps@figure{htbp}
+\makeatother
+\setlength{\emergencystretch}{3em} % prevent overfull lines
+\providecommand{\tightlist}{%
+  \setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{array}
+\usepackage{longtable}
+\linespread{1.02}
+\raggedbottom
+\setlength{\emergencystretch}{3em}
+\AtBeginDocument{\pagestyle{plain}}
+\usepackage{bookmark}
+\IfFileExists{xurl.sty}{\usepackage{xurl}}{} % add URL line breaks if available
+\urlstyle{same}
+\hypersetup{
+  pdftitle={Flight Cancellation: Logistic Regression{,} Time Patterns{,} and Probability Reliability},
+  hidelinks,
+  pdfcreator={LaTeX via pandoc}}
+
+\title{Flight Cancellation: Logistic Regression, Time Patterns, and
+Probability Reliability}
+\author{}
+\date{\vspace{-2.5em}}
+
+\begin{document}
+\maketitle
+
+\section*{3 Flight Cancellation Analysis \&
+Prediction}\label{flight-cancellation-analysis-prediction}
+\addcontentsline{toc}{section}{3 Flight Cancellation Analysis \&
+Prediction}
+
+\subsection*{3.1 Exploratory Patterns of Flight
+Cancellations}\label{exploratory-patterns-of-flight-cancellations}
+\addcontentsline{toc}{subsection}{3.1 Exploratory Patterns of Flight
+Cancellations}
+
+Following the cohort scope, feature definitions, and chronological split
+in Section 2, all descriptive summaries below use the
+cancellation-eligible training partition (1,001,948 non-diverted
+flights; overall cancellation rate 0.428\%). Because these marginal
+summaries do not control for confounding across routes, airports, or
+schedules, adjusted conditional associations are examined in Section
+3.5.
+
+\subsubsection*{3.1.1 Daily cancellation
+patterns}\label{daily-cancellation-patterns}
+\addcontentsline{toc}{subsubsection}{3.1.1 Daily cancellation patterns}
+
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/01_daily_training} \end{center}
+
+Daily cancellation rates stay near zero on most operating days but
+exhibit sharp, isolated spikes reaching 4\%--6\%, with the trailing
+seven-day rate (total cancellations divided by total flights in the
+rolling window) highlighting multi-day disruption waves.
+
+\subsubsection*{3.1.2 Scheduled departure and arrival
+times}\label{scheduled-departure-and-arrival-times}
+\addcontentsline{toc}{subsubsection}{3.1.2 Scheduled departure and
+arrival times}
+
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/03_dep_clock} \end{center}
+
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/03_arr_clock} \end{center}
+
+Hourly cancellation rates vary nonlinearly across airlines. AA and F9
+show more pronounced evening increases in the departure profiles, while
+arrival profiles also vary across hours. Sparse overnight bins are less
+precise, and unobserved hours are left blank. These unadjusted patterns
+motivate the four-period coding in Section 3.2; they do not establish
+that changing scheduled time changes cancellation risk or identify
+aircraft-rotation mechanisms.
+
+\subsubsection*{3.1.3 Airline and holiday
+comparisons}\label{airline-and-holiday-comparisons}
+\addcontentsline{toc}{subsubsection}{3.1.3 Airline and holiday
+comparisons}
+
+\begin{tabular}{lrrl}
+\toprule
+Airline & Flights & Cancelled & Rate\\
+\midrule
+F9 & 59,697 & 504 & 0.844\%\\
+AA & 358,518 & 2,251 & 0.628\%\\
+UA & 286,363 & 901 & 0.315\%\\
+DL & 297,370 & 633 & 0.213\%\\
+\bottomrule
+\end{tabular}
+
+F9 has the highest raw cancellation rate (0.844\%), followed by AA
+(0.628\%), UA (0.315\%), and DL (0.213\%).
+
+These differences describe the observed flight mix, rather than a
+ranking of management efficiency. Airlines serve different routes,
+airports, and schedules, which are considered in the regression
+analysis.
+
+\begin{tabular}{lrrl}
+\toprule
+Window & Flights & Cancelled & Rate\\
+\midrule
+Regular dates & 871,043 & 3,752 & 0.431\%\\
+Thanksgiving (+/-3 days) & 49,279 & 18 & 0.037\%\\
+Year-end (Dec 20-31) & 81,626 & 519 & 0.636\%\\
+\bottomrule
+\end{tabular}
+
+The December 20--31 year-end window records a higher raw cancellation
+rate (0.636\%) than regular operating dates (0.431\%), whereas the
+Thanksgiving window is substantially lower (0.037\%). However, the
+Thanksgiving window contains only 18 training cancellations across a
+small number of holiday dates, leaving limited statistical support;
+these raw differences reflect specific historical dates rather than
+proving that Thanksgiving travel is systematically safer.
+
+\subsubsection*{3.1.4 Headquarters
+comparisons}\label{headquarters-comparisons}
+\addcontentsline{toc}{subsubsection}{3.1.4 Headquarters comparisons}
+
+Using the airline-specific own-HQ metropolitan definitions from Section
+2 (\texttt{HQ\ =\ 1} for a carrier's own HQ region; \texttt{HQ\ =\ 0}
+otherwise), origin and destination patterns are summarized separately
+below.
+
+\textbf{Origin HQ status}
+
+\begin{tabular}{lrrrl}
+\toprule
+Airline & HQ & Flights & Cancelled & Rate\\
+\midrule
+AA & 0 & 237,434 & 992 & 0.418\%\\
+AA & 1 & 121,084 & 1,259 & 1.040\%\\
+DL & 1 & 168,591 & 282 & 0.167\%\\
+DL & 0 & 128,779 & 351 & 0.273\%\\
+F9 & 1 & 18,462 & 103 & 0.558\%\\
+F9 & 0 & 41,235 & 401 & 0.972\%\\
+UA & 0 & 217,942 & 707 & 0.324\%\\
+UA & 1 & 68,421 & 194 & 0.284\%\\
+\bottomrule
+\end{tabular}
+
+\textbf{Destination HQ status}
+
+\begin{tabular}{lrrrl}
+\toprule
+Airline & HQ & Flights & Cancelled & Rate\\
+\midrule
+AA & 0 & 334,178 & 2,010 & 0.601\%\\
+AA & 1 & 24,340 & 241 & 0.990\%\\
+DL & 0 & 273,256 & 619 & 0.227\%\\
+DL & 1 & 24,114 & 14 & 0.058\%\\
+F9 & 0 & 54,678 & 474 & 0.867\%\\
+F9 & 1 & 5,019 & 30 & 0.598\%\\
+UA & 0 & 267,829 & 834 & 0.311\%\\
+UA & 1 & 18,534 & 67 & 0.361\%\\
+\bottomrule
+\end{tabular}
+
+AA has higher raw cancellation rates for its own-HQ groups at both
+endpoints, while DL and F9 show lower rates at both endpoints. UA shows
+a lower rate for HQ origins but a higher rate for HQ destinations. Thus,
+the descriptive evidence does not support a uniform HQ advantage or
+disadvantage across airlines.
+
+Group sizes and cancellation counts also differ substantially. For
+example, the DL destination-HQ group contains only 14 cancellations.
+These comparisons motivate airline-specific HQ terms, but sparse events
+and differences in route and calendar composition limit direct
+interpretation.
+
+\subsection*{3.2 Predictor Construction and Feature
+Encoding}\label{predictor-construction-and-feature-encoding}
+\addcontentsline{toc}{subsection}{3.2 Predictor Construction and Feature
+Encoding}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.2278}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.5949}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.1772}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Predictor
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Coding
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Reference
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Airline & AA / DL / F9 / UA & AA \\
+Origin & 13 origin airports & ORD \\
+Destination & 89 airports (n \textgreater= 2,000); Other & ORD \\
+Year & 2023 / 2024 / 2025 & 2023 \\
+Month & Sep / Oct / Nov / Dec & Sep \\
+Weekday & Mon-Sun & Mon \\
+Month period & Early (1-10) / Middle (11-20) / Late (21-end) & Early
+(1-10) \\
+Departure period & 00-05 / 06-11 / 12-17 / 18-23 (local) & 06-11 \\
+Arrival period & 00-05 / 06-11 / 12-17 / 18-23 (local) & 06-11 \\
+Distance & Miles / 1,000 & - \\
+Scheduled elapsed & Scheduled minutes / 100 & - \\
+Holiday windows & Thanksgiving (+/-3 days); Year-end (Dec 20-31) &
+Regular dates \\
+HQ indicators & 8 binary flags (4 carriers x origin/dest HQ) & 0
+(Non-HQ) \\
+\end{longtable}
+}
+
+To prevent post-departure data leakage, realized departure/arrival
+clocks, delays, taxi durations, actual elapsed time, and cancellation
+codes are excluded; airfield elevation is also omitted because it is
+completely collinear with origin fixed effects, and \texttt{weekday} is
+included without a redundant \texttt{weekend} indicator. Local scheduled
+departure and arrival clocks (\texttt{HHMM}) are grouped into four
+six-hour periods (mapping \texttt{2400} to \texttt{00–05} while
+preserving \texttt{FlightDate}), and all categorical factors use
+reference coding relative to high-volume baselines. To avoid
+quasi-complete separation from rare airports with zero observed training
+cancellations, destinations with fewer than 2,000 training flights are
+pooled into \texttt{Other}---a stability rule learned strictly from
+training counts and frozen for validation and testing (retaining 89
+individual destinations).
+
+Scheduled \texttt{Distance} and \texttt{Scheduled\ elapsed} time are
+strongly correlated in the training set (r = 0.984). Both are retained
+as scaled linear controls (\texttt{Miles\ /\ 1,000} and
+\texttt{Scheduled\ minutes\ /\ 100}), so their conditional coefficients
+represent narrow adjustments holding airports and the other itinerary
+measure fixed and should be interpreted jointly rather than as isolated
+route effects.
+
+\subsection*{3.3 Model Specification and Variable
+Selection}\label{model-specification-and-variable-selection}
+\addcontentsline{toc}{subsection}{3.3 Model Specification and Variable
+Selection}
+
+\subsubsection*{3.3.1 Full Model and Variable-Group
+Screening}\label{full-model-and-variable-group-screening}
+\addcontentsline{toc}{subsubsection}{3.3.1 Full Model and Variable-Group
+Screening}
+
+Let \(Y_i = 1\) if scheduled flight \(i\) is cancelled and \(Y_i = 0\)
+otherwise. We model the pre-departure cancellation probability via
+unpenalized binomial logistic regression:
+
+\[
+Y_i \mid \mathbf{x}_i \sim \operatorname{Bernoulli}(p_i),
+\qquad
+\log\left(\frac{p_i}{1-p_i}\right)
+=
+\beta_0 + \sum_{j=1}^{K}\beta_j x_{ij}.
+\]
+
+The full model includes all candidates in Section 3.2, using the
+reference coding shown in that table. All 15 predictor groups are
+screened once using approximate joint Wald F tests with covariance
+clustered by FlightDate. Each factor is tested jointly; origin-HQ and
+destination-HQ indicators form separate four-coefficient groups.
+
+Groups with BH-adjusted p \textless{} 0.05 are retained, and the
+remaining groups are removed. No predictor is forced into the final
+model.
+
+\begin{tabular}{lrrrrrl}
+\toprule
+Group & F & df1 & df2 & p & BH p & retained\\
+\midrule
+Airline & 13.97905 & 3 & 273 & 0.00000 & 0.00000 & TRUE\\
+Origin & 6.26970 & 12 & 273 & 0.00000 & 0.00000 & TRUE\\
+Destination & 65.37756 & 89 & 273 & 0.00000 & 0.00000 & TRUE\\
+Year & 2.30991 & 2 & 273 & 0.10121 & 0.10844 & FALSE\\
+Month & 3.31600 & 3 & 273 & 0.02045 & 0.02789 & TRUE\\
+Weekday & 1.51053 & 6 & 273 & 0.17465 & 0.17465 & FALSE\\
+Month\_period & 3.80804 & 2 & 273 & 0.02338 & 0.02922 & TRUE\\
+Departure\_period & 2.30862 & 3 & 273 & 0.07677 & 0.08858 & FALSE\\
+Arrival\_period & 5.74574 & 3 & 273 & 0.00080 & 0.00199 & TRUE\\
+Distance & 7.29513 & 1 & 273 & 0.00735 & 0.01377 & TRUE\\
+Scheduled\_elapsed & 9.58062 & 1 & 273 & 0.00217 & 0.00465 & TRUE\\
+Thanksgiving & 5.87378 & 1 & 273 & 0.01602 & 0.02403 & TRUE\\
+Year\_end & 6.79348 & 1 & 273 & 0.00965 & 0.01609 & TRUE\\
+HQ\_origin & 7.11070 & 4 & 273 & 0.00002 & 0.00006 & TRUE\\
+HQ\_destination & 13.82503 & 4 & 273 & 0.00000 & 0.00000 & TRUE\\
+\bottomrule
+\end{tabular}
+
+Of the 15 groups, 12 are retained; Year, Weekday, Departure period do
+not meet the screening criterion. These decisions concern conditional
+evidence in the full model, not the absence of a relationship with
+cancellation.
+
+\subsubsection*{3.3.2 Final Model and October Validation
+Performance}\label{final-model-and-october-validation-performance}
+\addcontentsline{toc}{subsubsection}{3.3.2 Final Model and October
+Validation Performance}
+
+We refit the logistic regression once on the training partition using
+only the 12 retained predictor groups (125 total parameters; exact model
+formulas are listed in the Appendix). Screening is not repeated after
+refitting, and this single final model is frozen for both out-of-time
+probability prediction (Section 3.4) and conditional factor
+interpretation (Section 3.5).
+
+Following the chronological split in Section 2, October 2025 serves as
+an independent validation benchmark comparing the \texttt{Final} model
+against both the unscreened \texttt{Full} model and a constant
+training-rate \texttt{Baseline}. Validation metrics are used purely for
+out-of-time comparison and do not alter which predictors are retained.
+
+\begin{tabular}{lrlrrrr}
+\toprule
+Model & Params & Predicted & Log loss & Brier & AUC & AP\\
+\midrule
+Baseline & 1 & 0.428\% & 0.029724 & 0.004646 & 0.500000 & 0.004667\\
+Full & 136 & 0.474\% & 0.029158 & 0.004667 & 0.698896 & 0.009365\\
+Final & 125 & 0.471\% & 0.029287 & 0.004663 & 0.683223 & 0.008465\\
+\bottomrule
+\end{tabular}
+
+In October, Final improves on Baseline in ranking (AUC 0.683 versus
+0.500) and log loss (0.029287 versus 0.029724), but not Brier score.
+Relative to Full, screening reduces parameters from 136 to 125, while
+AUC falls from 0.699 to 0.683 and log loss increases slightly. Final is
+retained under the prespecified training-set screening rule, rather than
+because it performs best on validation.
+
+\subsection*{3.4 Historical Test Performance (November
+2025)}\label{historical-test-performance-november-2025}
+\addcontentsline{toc}{subsection}{3.4 Historical Test Performance
+(November 2025)}
+
+\subsubsection*{3.4.1 Overall Predictive
+Performance}\label{overall-predictive-performance}
+\addcontentsline{toc}{subsubsection}{3.4.1 Overall Predictive
+Performance}
+
+The frozen final model selected in Section 3.3 is evaluated out-of-time
+on the November 2025 test partition without probability recalibration or
+intercept adjustment.
+
+\begin{tabular}{lllrrrr}
+\toprule
+Model & Observed & Predicted & Log loss & Brier & AUC & AP\\
+\midrule
+Training-rate baseline & 1.880\% & 0.428\% & 0.106749 & 0.018659 & 0.50000 & 0.018802\\
+Final & 1.880\% & 0.215\% & 0.123922 & 0.018700 & 0.59702 & 0.027106\\
+\bottomrule
+\end{tabular}
+
+November's observed cancellation rate is 1.880\%, compared with a mean
+prediction of 0.215\%. Final provides limited ranking ability (AUC
+0.597), but its log loss (0.123922) and Brier score (0.018700) are worse
+than Baseline. Thus, ranking above chance does not translate into
+accurate absolute probabilities. November is a retrospective historical
+evaluation, not a newly untouched test, because its outcomes were
+inspected during earlier project development.
+
+\subsubsection*{3.4.2 Probability Calibration and Daily Disruption
+Dynamics}\label{probability-calibration-and-daily-disruption-dynamics}
+\addcontentsline{toc}{subsubsection}{3.4.2 Probability Calibration and
+Daily Disruption Dynamics}
+
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/05_test_calibration} \end{center}
+
+Risk-group observed rates lie above mean predictions, indicating
+systematic underestimation. Vertical bars are approximate pointwise 95\%
+confidence intervals for observed group rates, using date-clustered
+standard errors; they are not uncertainty intervals for individual
+flight outcomes.
+
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/06_test_daily} \end{center}
+
+The five dates with the most cancellations account for 74.640\% of
+November cancellations. Underestimation also persists across the other
+25 dates: the observed rate is 0.576\%, versus 0.203\% predicted. The
+daily plot therefore shows both concentrated spikes and a broader
+probability mismatch. Weather and operational disruptions are possible
+missing predictors, but these diagnostics do not establish the causes of
+the November spikes.
+
+\subsection*{3.5 Conditional Associations and
+Limitations}\label{conditional-associations-and-limitations}
+\addcontentsline{toc}{subsection}{3.5 Conditional Associations and
+Limitations}
+
+All estimates below come from the same Final model used for prediction.
+Covariance is clustered across 274 training dates, with finite-sample
+corrections and t-based pointwise intervals. This allows within-date
+dependence but not unrestricted dependence across dates. Because
+screening used the same training data, inference remains exploratory and
+does not account for selection uncertainty. Complete coefficients and
+refitted group tests are provided in the Appendix.
+
+\subsubsection*{3.5.1 Adjusted factor
+associations}\label{adjusted-factor-associations}
+\addcontentsline{toc}{subsubsection}{3.5.1 Adjusted factor associations}
+
+\begin{center}\includegraphics[width=1\linewidth]{../../../../../../private/var/folders/f3/wz52kxg54bz6xqkcxfrr4m_40000gn/T/RtmpBT0p15/cancel_report_33c328c08020/figures/04_explanatory_odds_ratios} \end{center}
+
+Each dot shows an estimated odds ratio, and the horizontal line shows
+its 95\% confidence interval. After accounting for the other variables
+in the model, values above 1 indicate higher cancellation odds and
+values below 1 indicate lower odds for the comparison shown. These are
+comparisons of odds, not cancellation probabilities. Because several
+comparisons are tested, we use BH-adjusted p-values below 0.05 to
+identify statistically supported associations. The confidence intervals
+are not adjusted for multiple testing, so an interval that excludes 1
+does not always meet this criterion. Airport coefficients are listed
+separately in the Appendix.
+
+\textbf{Scheduled arrival time.} Relative to 06:00--11:59, arrivals at
+00--05 have higher adjusted cancellation odds (OR = 1.74, 95\% CI
+{[}1.16, 2.60{]}). Evening arrivals at 18--23 also have higher estimated
+odds (OR = 1.51, 95\% CI {[}1.04, 2.20{]}); however, the p-value
+increases from 0.030 before adjustment to 0.054 after BH adjustment,
+narrowly exceeding the prespecified 0.05 threshold. This suggests an
+evening increase, with weaker statistical support after accounting for
+multiple comparisons. Evidence for the 12--17 contrast is insufficient.
+These are adjusted historical associations and do not establish that
+changing a flight's arrival time would reduce cancellation risk.
+
+\textbf{Calendar patterns.} The year-end window is associated with
+higher odds (OR = 6.81, 95\% CI {[}1.62, 28.61{]}), with substantial
+uncertainty. Thanksgiving has lower estimated odds (OR = 0.18, 95\% CI
+{[}0.05, 0.68{]}), but only 18 training cancellations support that
+window. These conditional historical contrasts do not establish a
+generally safer holiday travel period. Year, weekday, and departure
+period did not meet the full-model screening criterion.
+
+\textbf{Airlines and HQ.} F9 has higher odds than AA for the model's
+non-own-HQ reference comparison (OR = 2.56, 95\% CI {[}1.78, 3.69{]});
+DL and UA airline contrasts do not meet the BH criterion. HQ terms
+describe deviations beyond additive airline and airport patterns: AA's
+origin and destination deviations are positive, DL's are negative, and
+F9's and UA's individual deviations are inconclusive. An HQ coefficient
+alone is not a direct comparison of an airline's HQ flights against all
+its other flights; applicable airline, airport, and HQ terms must be
+combined. These findings do not establish a universal HQ advantage.
+
+\textbf{Itinerary controls.} Distance and scheduled elapsed time are
+strongly correlated (r = 0.984). Their coefficients condition on one
+another and the airport factors, so they should not be interpreted as
+independent physical effects of flying farther or longer.
+
+\subsubsection*{3.5.2 Cancellation reasons and prediction
+limits}\label{cancellation-reasons-and-prediction-limits}
+\addcontentsline{toc}{subsubsection}{3.5.2 Cancellation reasons and
+prediction limits}
+
+\begin{tabular}{lrll}
+\toprule
+Reason & Cancellations & Share of cancellations & Rate across all flights\\
+\midrule
+B: Weather & 2,642 & 61.6\% & 0.264\%\\
+A: Carrier & 1,164 & 27.1\% & 0.116\%\\
+C: National Aviation System & 483 & 11.3\% & 0.048\%\\
+\bottomrule
+\end{tabular}
+
+Weather accounts for 61.6\% of recorded training cancellations, followed
+by carrier and National Aviation System reasons. These post-event codes
+are excluded from prediction. Their composition motivates investigating
+forecast-time operational information, but cannot explain particular
+regression coefficients or establish the causes of November test spikes.
+
+The model identifies historical conditional patterns, but November's
+underestimation limits its use as an absolute risk estimate. Outputs
+should be presented as exploratory schedule-based estimates, alongside
+the demonstrated calibration limitations. Missing forecast-time weather,
+aircraft-rotation and congestion information, limited holiday support,
+and possible cross-date dependence constrain interpretation and
+generalization.
+
+\section*{Appendix}\label{appendix}
+\addcontentsline{toc}{section}{Appendix}
+
+\subsection*{Appendix: selected predictive-model
+coefficients}\label{appendix-selected-predictive-model-coefficients}
+\addcontentsline{toc}{subsection}{Appendix: selected predictive-model
+coefficients}
+
+\begin{longtable}{lrrrrrrr}
+\toprule
+Term & Coef. & SE & OR & Lower & Upper & p & BH p\\
+\midrule
+\endhead
+(Intercept) & -4.5829 & 0.4307 & NA & NA & NA & 0.0000 & NA\\
+Airline DL & -0.1431 & 0.1749 & 0.8666 & 0.6142 & 1.2228 & 0.4137 & 0.5286\\
+Airline F9 & 0.9398 & 0.1853 & 2.5595 & 1.7771 & 3.6863 & 0.0000 & 0.0000\\
+Airline UA & 0.0993 & 0.1740 & 1.1044 & 0.7841 & 1.5555 & 0.5687 & 0.6229\\
+Origin ATL & 0.4087 & 0.1583 & 1.5048 & 1.1018 & 2.0552 & 0.0104 & NA\\
+Origin CLT & 0.3892 & 0.2673 & 1.4757 & 0.8719 & 2.4977 & 0.1466 & NA\\
+Origin DEN & -0.2460 & 0.1755 & 0.7820 & 0.5535 & 1.1047 & 0.1622 & NA\\
+Origin DFW & 0.4158 & 0.1383 & 1.5156 & 1.1543 & 1.9901 & 0.0029 & NA\\
+Origin HOU & 0.3670 & 0.5990 & 1.4435 & 0.4439 & 4.6942 & 0.5406 & NA\\
+Origin IAH & 0.1866 & 0.2037 & 1.2051 & 0.8070 & 1.7996 & 0.3606 & NA\\
+Origin JFK & 0.9734 & 0.2328 & 2.6469 & 1.6738 & 4.1856 & 0.0000 & NA\\
+Origin LAX & -0.2089 & 0.1703 & 0.8115 & 0.5803 & 1.1347 & 0.2209 & NA\\
+Origin LGA & 1.1494 & 0.1846 & 3.1564 & 2.1946 & 4.5398 & 0.0000 & NA\\
+Origin MDW & 0.5273 & 0.2362 & 1.6944 & 1.0643 & 2.6975 & 0.0264 & NA\\
+Origin PHX & -0.1966 & 0.3262 & 0.8216 & 0.4322 & 1.5616 & 0.5473 & NA\\
+Origin SFO & -0.0224 & 0.1705 & 0.9778 & 0.6990 & 1.3678 & 0.8954 & NA\\
+Dest ABQ & 0.2619 & 0.2087 & 1.2995 & 0.8617 & 1.9596 & 0.2104 & NA\\
+Dest ALB & -0.9998 & 0.4590 & 0.3679 & 0.1490 & 0.9084 & 0.0303 & NA\\
+Dest ATL & 0.1601 & 0.2009 & 1.1736 & 0.7902 & 1.7430 & 0.4263 & NA\\
+Dest AUS & -0.0596 & 0.1967 & 0.9421 & 0.6397 & 1.3875 & 0.7620 & NA\\
+Dest AVL & 2.2637 & 0.3483 & 9.6186 & 4.8457 & 19.0926 & 0.0000 & NA\\
+Dest BDL & -0.9556 & 0.3973 & 0.3846 & 0.1759 & 0.8407 & 0.0168 & NA\\
+Dest BHM & -1.9089 & 0.9635 & 0.1482 & 0.0222 & 0.9879 & 0.0486 & NA\\
+Dest BNA & -0.0593 & 0.1929 & 0.9424 & 0.6446 & 1.3778 & 0.7587 & NA\\
+Dest BOI & -0.1902 & 0.3459 & 0.8268 & 0.4185 & 1.6334 & 0.5828 & NA\\
+Dest BOS & 0.4974 & 0.2207 & 1.6445 & 1.0650 & 2.5393 & 0.0250 & NA\\
+Dest BUF & -0.2049 & 0.2742 & 0.8147 & 0.4748 & 1.3980 & 0.4557 & NA\\
+Dest BUR & 0.3129 & 0.3464 & 1.3673 & 0.6914 & 2.7040 & 0.3672 & NA\\
+Dest BWI & -0.1943 & 0.2270 & 0.8234 & 0.5266 & 1.2874 & 0.3928 & NA\\
+Dest BZN & 0.2022 & 0.5044 & 1.2241 & 0.4534 & 3.3046 & 0.6888 & NA\\
+Dest CHS & -0.5597 & 0.3474 & 0.5714 & 0.2883 & 1.1322 & 0.1083 & NA\\
+Dest CID & 0.4441 & 0.3460 & 1.5591 & 0.7889 & 3.0811 & 0.2004 & NA\\
+Dest CLE & -0.5822 & 0.2354 & 0.5587 & 0.3515 & 0.8880 & 0.0140 & NA\\
+Dest CLT & 0.2844 & 0.2508 & 1.3289 & 0.8112 & 2.1772 & 0.2578 & NA\\
+Dest CMH & -0.8026 & 0.3268 & 0.4482 & 0.2355 & 0.8528 & 0.0147 & NA\\
+Dest CVG & -0.2303 & 0.2295 & 0.7943 & 0.5056 & 1.2479 & 0.3164 & NA\\
+Dest DCA & 0.1743 & 0.2512 & 1.1904 & 0.7259 & 1.9520 & 0.4885 & NA\\
+Dest DEN & 0.3628 & 0.1726 & 1.4374 & 1.0232 & 2.0192 & 0.0365 & NA\\
+Dest DFW & 0.3148 & 0.1876 & 1.3700 & 0.9469 & 1.9822 & 0.0945 & NA\\
+Dest DSM & -0.3634 & 0.2669 & 0.6953 & 0.4111 & 1.1760 & 0.1745 & NA\\
+Dest DTW & -0.6090 & 0.2346 & 0.5439 & 0.3427 & 0.8632 & 0.0099 & NA\\
+Dest ELP & 0.0290 & 0.2741 & 1.0295 & 0.6001 & 1.7661 & 0.9157 & NA\\
+Dest EWR & 1.0189 & 0.2782 & 2.7701 & 1.6019 & 4.7902 & 0.0003 & NA\\
+Dest FAT & 0.4508 & 0.2263 & 1.5696 & 1.0053 & 2.4507 & 0.0474 & NA\\
+Dest FLL & 0.0554 & 0.2499 & 1.0570 & 0.6462 & 1.7288 & 0.8247 & NA\\
+Dest GRR & -0.4181 & 0.2921 & 0.6583 & 0.3704 & 1.1700 & 0.1535 & NA\\
+Dest GSO & -0.4624 & 0.4160 & 0.6297 & 0.2776 & 1.4284 & 0.2673 & NA\\
+Dest GSP & 0.4338 & 0.3437 & 1.5432 & 0.7844 & 3.0357 & 0.2079 & NA\\
+Dest HNL & 0.5147 & 0.3407 & 1.6731 & 0.8555 & 3.2720 & 0.1320 & NA\\
+Dest IAD & 0.1917 & 0.2375 & 1.2113 & 0.7590 & 1.9332 & 0.4202 & NA\\
+Dest IAH & 0.1933 & 0.1734 & 1.2133 & 0.8624 & 1.7069 & 0.2659 & NA\\
+Dest IND & -0.3951 & 0.2100 & 0.6736 & 0.4455 & 1.0186 & 0.0611 & NA\\
+Dest JAX & 0.3264 & 0.4215 & 1.3859 & 0.6044 & 3.1778 & 0.4395 & NA\\
+Dest JFK & 0.6499 & 0.3513 & 1.9154 & 0.9593 & 3.8245 & 0.0654 & NA\\
+Dest LAS & 0.1333 & 0.1507 & 1.1426 & 0.8493 & 1.5372 & 0.3773 & NA\\
+Dest LAX & 0.1550 & 0.1700 & 1.1677 & 0.8355 & 1.6318 & 0.3627 & NA\\
+Dest LGA & 0.6626 & 0.2148 & 1.9398 & 1.2710 & 2.9605 & 0.0022 & NA\\
+Dest LIT & 0.1486 & 0.3005 & 1.1602 & 0.6421 & 2.0965 & 0.6213 & NA\\
+Dest MCI & -0.1379 & 0.2044 & 0.8712 & 0.5826 & 1.3027 & 0.5004 & NA\\
+Dest MCO & 1.1578 & 0.4418 & 3.1829 & 1.3339 & 7.5951 & 0.0093 & NA\\
+Dest MDW & -0.1641 & 0.3670 & 0.8486 & 0.4120 & 1.7478 & 0.6551 & NA\\
+Dest MEM & -0.7622 & 0.3021 & 0.4667 & 0.2574 & 0.8459 & 0.0122 & NA\\
+Dest MIA & 0.1657 & 0.2782 & 1.1802 & 0.6825 & 2.0410 & 0.5520 & NA\\
+Dest MKE & -0.1144 & 0.2741 & 0.8919 & 0.5199 & 1.5299 & 0.6767 & NA\\
+Dest MSN & -0.4516 & 0.2941 & 0.6366 & 0.3568 & 1.1358 & 0.1258 & NA\\
+Dest MSP & -0.2771 & 0.1903 & 0.7580 & 0.5211 & 1.1025 & 0.1465 & NA\\
+Dest MSY & 0.4658 & 0.4459 & 1.5933 & 0.6623 & 3.8333 & 0.2971 & NA\\
+Dest OGG & -0.0309 & 0.6119 & 0.9695 & 0.2907 & 3.2341 & 0.9597 & NA\\
+Dest OKC & -0.1348 & 0.2249 & 0.8739 & 0.5613 & 1.3607 & 0.5495 & NA\\
+Dest OMA & -0.6090 & 0.3365 & 0.5439 & 0.2804 & 1.0549 & 0.0714 & NA\\
+Dest ONT & 0.0399 & 0.2137 & 1.0407 & 0.6834 & 1.5849 & 0.8519 & NA\\
+Dest ORF & -0.3781 & 0.3014 & 0.6852 & 0.3785 & 1.2402 & 0.2107 & NA\\
+Dest PBI & 0.7836 & 0.3418 & 2.1893 & 1.1170 & 4.2912 & 0.0226 & NA\\
+Dest PDX & -0.1956 & 0.2482 & 0.8224 & 0.5045 & 1.3406 & 0.4315 & NA\\
+Dest PHL & 0.2563 & 0.2398 & 1.2921 & 0.8058 & 2.0718 & 0.2862 & NA\\
+Dest PHX & 0.1044 & 0.2406 & 1.1101 & 0.6912 & 1.7828 & 0.6647 & NA\\
+Dest PIT & -0.6338 & 0.2605 & 0.5306 & 0.3177 & 0.8860 & 0.0156 & NA\\
+Dest PNS & -0.8527 & 0.3466 & 0.4263 & 0.2154 & 0.8435 & 0.0145 & NA\\
+Dest PSP & 0.2143 & 0.3206 & 1.2390 & 0.6591 & 2.3292 & 0.5043 & NA\\
+Dest PVD & 0.0546 & 0.4282 & 1.0561 & 0.4545 & 2.4538 & 0.8987 & NA\\
+Dest RDU & 0.0119 & 0.2130 & 1.0120 & 0.6654 & 1.5392 & 0.9553 & NA\\
+Dest RIC & -0.5032 & 0.2491 & 0.6046 & 0.3703 & 0.9873 & 0.0443 & NA\\
+Dest RNO & 0.3853 & 0.2522 & 1.4701 & 0.8948 & 2.4153 & 0.1277 & NA\\
+Dest RSW & 1.5496 & 0.4498 & 4.7097 & 1.9429 & 11.4166 & 0.0007 & NA\\
+Dest SAN & 0.4288 & 0.2405 & 1.5354 & 0.9563 & 2.4653 & 0.0757 & NA\\
+Dest SAT & -0.0254 & 0.1706 & 0.9749 & 0.6968 & 1.3640 & 0.8816 & NA\\
+Dest SAV & 0.1207 & 0.2696 & 1.1283 & 0.6637 & 1.9183 & 0.6546 & NA\\
+Dest SBA & 0.3049 & 0.3884 & 1.3565 & 0.6315 & 2.9139 & 0.4331 & NA\\
+Dest SDF & -0.3623 & 0.3160 & 0.6961 & 0.3737 & 1.2966 & 0.2526 & NA\\
+Dest SEA & 0.3643 & 0.1688 & 1.4395 & 1.0324 & 2.0071 & 0.0318 & NA\\
+Dest SFO & 0.3400 & 0.1802 & 1.4050 & 0.9854 & 2.0032 & 0.0602 & NA\\
+Dest SJC & -0.0772 & 0.2983 & 0.9257 & 0.5146 & 1.6654 & 0.7960 & NA\\
+Dest SJU & -0.6320 & 0.4019 & 0.5315 & 0.2410 & 1.1725 & 0.1170 & NA\\
+Dest SLC & -0.0979 & 0.1966 & 0.9067 & 0.6157 & 1.3353 & 0.6188 & NA\\
+Dest SMF & 0.2156 & 0.2266 & 1.2406 & 0.7942 & 1.9379 & 0.3422 & NA\\
+Dest SNA & -0.2282 & 0.2370 & 0.7960 & 0.4992 & 1.2692 & 0.3364 & NA\\
+Dest SRQ & 2.5398 & 0.3539 & 12.6774 & 6.3162 & 25.4453 & 0.0000 & NA\\
+Dest STL & -0.2062 & 0.2087 & 0.8137 & 0.5395 & 1.2272 & 0.3241 & NA\\
+Dest SYR & -0.6656 & 0.3800 & 0.5140 & 0.2433 & 1.0859 & 0.0809 & NA\\
+Dest TPA & 1.5755 & 0.4410 & 4.8332 & 2.0287 & 11.5144 & 0.0004 & NA\\
+Dest TUL & 0.0688 & 0.2405 & 1.0712 & 0.6672 & 1.7197 & 0.7751 & NA\\
+Dest TUS & 0.4572 & 0.2049 & 1.5797 & 1.0554 & 2.3645 & 0.0264 & NA\\
+Dest TYS & -0.1886 & 0.2324 & 0.8281 & 0.5241 & 1.3085 & 0.4177 & NA\\
+Dest VPS & -0.2186 & 0.4361 & 0.8036 & 0.3406 & 1.8964 & 0.6166 & NA\\
+Dest Other & -0.0136 & 0.1756 & 0.9865 & 0.6981 & 1.3939 & 0.9383 & NA\\
+month10 & -0.2504 & 0.3666 & 0.7785 & 0.3783 & 1.6022 & 0.4952 & 0.5874\\
+month11 & -0.9143 & 0.5063 & 0.4008 & 0.1479 & 1.0859 & 0.0720 & 0.1184\\
+month12 & -1.7117 & 0.5718 & 0.1806 & 0.0586 & 0.5565 & 0.0030 & 0.0099\\
+month periodMiddle & -0.8936 & 0.3705 & 0.4092 & 0.1973 & 0.8486 & 0.0165 & 0.0317\\
+month periodLate & -0.6294 & 0.3679 & 0.5329 & 0.2583 & 1.0995 & 0.0882 & 0.1353\\
+arr period00-05 & 0.5534 & 0.2038 & 1.7392 & 1.1643 & 2.5980 & 0.0071 & 0.0180\\
+arr period12-17 & -0.0812 & 0.1233 & 0.9220 & 0.7233 & 1.1754 & 0.5108 & 0.5874\\
+arr period18-23 & 0.4142 & 0.1904 & 1.5131 & 1.0402 & 2.2011 & 0.0304 & 0.0539\\
+distance 1000 & 1.7097 & 0.5922 & 5.5276 & 1.7226 & 17.7368 & 0.0042 & 0.0121\\
+elapsed 100 & -1.6381 & 0.4834 & 0.1944 & 0.0750 & 0.5034 & 0.0008 & 0.0031\\
+thanksgiving & -1.7246 & 0.6787 & 0.1782 & 0.0469 & 0.6782 & 0.0116 & 0.0243\\
+year end & 1.9179 & 0.7293 & 6.8063 & 1.6194 & 28.6077 & 0.0090 & 0.0208\\
+hq origin AA & 0.9698 & 0.2733 & 2.6375 & 1.5399 & 4.5173 & 0.0005 & 0.0021\\
+hq origin DL & -0.9371 & 0.2436 & 0.3918 & 0.2425 & 0.6329 & 0.0001 & 0.0009\\
+hq origin F9 & -0.0067 & 0.3254 & 0.9934 & 0.5234 & 1.8852 & 0.9837 & 0.9837\\
+hq origin UA & -0.0039 & 0.1673 & 0.9961 & 0.7165 & 1.3847 & 0.9812 & 0.9837\\
+hq dest AA & 1.2603 & 0.3190 & 3.5266 & 1.8820 & 6.6081 & 0.0001 & 0.0008\\
+hq dest DL & -1.6407 & 0.3118 & 0.1939 & 0.1049 & 0.3581 & 0.0000 & 0.0000\\
+hq dest F9 & -0.3269 & 0.3321 & 0.7211 & 0.3751 & 1.3866 & 0.3258 & 0.4407\\
+hq dest UA & 0.2734 & 0.2060 & 1.3144 & 0.8763 & 1.9717 & 0.1855 & 0.2667\\
+\bottomrule
+\end{longtable}
+
+These are the Final model's coefficients and date-clustered pointwise
+intervals. BH-adjusted coefficient p-values are reported for
+non-intercept, non-airport contrasts; other entries are left missing.
+The same fitted coefficients generate the flight-level probabilities.
+Reported inference does not account for preceding variable selection.
+
+\subsection*{Appendix: full candidate-model
+coefficients}\label{appendix-full-candidate-model-coefficients}
+\addcontentsline{toc}{subsection}{Appendix: full candidate-model
+coefficients}
+
+\begin{longtable}{lrrrrrrr}
+\toprule
+Term & Coef. & SE & OR & Lower & Upper & p & BH p\\
+\midrule
+\endhead
+(Intercept) & -5.3210 & 0.5985 & NA & NA & NA & 0.0000 & NA\\
+Airline DL & -0.1506 & 0.1748 & 0.8602 & 0.6098 & 1.2135 & 0.3897 & 0.5431\\
+Airline F9 & 0.8735 & 0.1797 & 2.3953 & 1.6816 & 3.4121 & 0.0000 & 0.0000\\
+Airline UA & 0.0919 & 0.1745 & 1.0963 & 0.7775 & 1.5457 & 0.5989 & 0.6787\\
+Origin ATL & 0.4339 & 0.1701 & 1.5433 & 1.1042 & 2.1570 & 0.0113 & NA\\
+Origin CLT & 0.3851 & 0.2706 & 1.4698 & 0.8627 & 2.5041 & 0.1559 & NA\\
+Origin DEN & -0.1926 & 0.1802 & 0.8248 & 0.5784 & 1.1760 & 0.2860 & NA\\
+Origin DFW & 0.4387 & 0.1387 & 1.5507 & 1.1801 & 2.0376 & 0.0017 & NA\\
+Origin HOU & 0.4526 & 0.5880 & 1.5724 & 0.4941 & 5.0039 & 0.4421 & NA\\
+Origin IAH & 0.1819 & 0.2031 & 1.1995 & 0.8041 & 1.7894 & 0.3713 & NA\\
+Origin JFK & 0.9954 & 0.2301 & 2.7058 & 1.7202 & 4.2560 & 0.0000 & NA\\
+Origin LAX & -0.1856 & 0.1739 & 0.8306 & 0.5898 & 1.1696 & 0.2867 & NA\\
+Origin LGA & 1.1599 & 0.1845 & 3.1896 & 2.2179 & 4.5870 & 0.0000 & NA\\
+Origin MDW & 0.6332 & 0.2348 & 1.8836 & 1.1865 & 2.9903 & 0.0074 & NA\\
+Origin PHX & -0.1416 & 0.3268 & 0.8680 & 0.4561 & 1.6517 & 0.6652 & NA\\
+Origin SFO & -0.0037 & 0.1754 & 0.9963 & 0.7054 & 1.4074 & 0.9833 & NA\\
+Dest ABQ & 0.2650 & 0.2109 & 1.3034 & 0.8605 & 1.9744 & 0.2101 & NA\\
+Dest ALB & -1.0349 & 0.4604 & 0.3552 & 0.1435 & 0.8794 & 0.0254 & NA\\
+Dest ATL & 0.2015 & 0.2042 & 1.2233 & 0.8183 & 1.8285 & 0.3246 & NA\\
+Dest AUS & -0.0440 & 0.1980 & 0.9570 & 0.6481 & 1.4130 & 0.8243 & NA\\
+Dest AVL & 2.3007 & 0.3551 & 9.9813 & 4.9611 & 20.0812 & 0.0000 & NA\\
+Dest BDL & -0.9541 & 0.3968 & 0.3852 & 0.1764 & 0.8412 & 0.0169 & NA\\
+Dest BHM & -1.8899 & 0.9704 & 0.1511 & 0.0224 & 1.0208 & 0.0525 & NA\\
+Dest BNA & -0.0377 & 0.1906 & 0.9630 & 0.6617 & 1.4015 & 0.8435 & NA\\
+Dest BOI & -0.1824 & 0.3492 & 0.8333 & 0.4191 & 1.6570 & 0.6019 & NA\\
+Dest BOS & 0.5222 & 0.2204 & 1.6857 & 1.0922 & 2.6017 & 0.0185 & NA\\
+Dest BUF & -0.2089 & 0.2718 & 0.8115 & 0.4752 & 1.3857 & 0.4428 & NA\\
+Dest BUR & 0.2514 & 0.3428 & 1.2858 & 0.6547 & 2.5251 & 0.4640 & NA\\
+Dest BWI & -0.1689 & 0.2258 & 0.8446 & 0.5415 & 1.3173 & 0.4551 & NA\\
+Dest BZN & 0.2270 & 0.5027 & 1.2549 & 0.4664 & 3.3761 & 0.6519 & NA\\
+Dest CHS & -0.5297 & 0.3523 & 0.5888 & 0.2943 & 1.1780 & 0.1338 & NA\\
+Dest CID & 0.4693 & 0.3484 & 1.5989 & 0.8053 & 3.1746 & 0.1790 & NA\\
+Dest CLE & -0.5260 & 0.2373 & 0.5910 & 0.3704 & 0.9429 & 0.0275 & NA\\
+Dest CLT & 0.3155 & 0.2484 & 1.3709 & 0.8407 & 2.2355 & 0.2052 & NA\\
+Dest CMH & -0.7380 & 0.3335 & 0.4781 & 0.2480 & 0.9217 & 0.0277 & NA\\
+Dest CVG & -0.1856 & 0.2268 & 0.8306 & 0.5315 & 1.2980 & 0.4137 & NA\\
+Dest DCA & 0.2384 & 0.2525 & 1.2692 & 0.7721 & 2.0863 & 0.3459 & NA\\
+Dest DEN & 0.3820 & 0.1733 & 1.4652 & 1.0416 & 2.0610 & 0.0284 & NA\\
+Dest DFW & 0.3373 & 0.1884 & 1.4011 & 0.9669 & 2.0302 & 0.0745 & NA\\
+Dest DSM & -0.3453 & 0.2680 & 0.7080 & 0.4177 & 1.2001 & 0.1988 & NA\\
+Dest DTW & -0.5567 & 0.2381 & 0.5731 & 0.3586 & 0.9158 & 0.0201 & NA\\
+Dest ELP & -0.0167 & 0.2726 & 0.9835 & 0.5750 & 1.6821 & 0.9513 & NA\\
+Dest EWR & 1.0736 & 0.2824 & 2.9259 & 1.6782 & 5.1012 & 0.0002 & NA\\
+Dest FAT & 0.4846 & 0.2315 & 1.6235 & 1.0292 & 2.5610 & 0.0373 & NA\\
+Dest FLL & 0.1029 & 0.2526 & 1.1084 & 0.6741 & 1.8226 & 0.6840 & NA\\
+Dest GRR & -0.3730 & 0.2885 & 0.6887 & 0.3903 & 1.2152 & 0.1971 & NA\\
+Dest GSO & -0.4827 & 0.4105 & 0.6171 & 0.2751 & 1.3845 & 0.2406 & NA\\
+Dest GSP & 0.4008 & 0.3485 & 1.4930 & 0.7518 & 2.9648 & 0.2511 & NA\\
+Dest HNL & 0.5278 & 0.3368 & 1.6952 & 0.8734 & 3.2900 & 0.1183 & NA\\
+Dest IAD & 0.2171 & 0.2378 & 1.2424 & 0.7779 & 1.9842 & 0.3622 & NA\\
+Dest IAH & 0.2093 & 0.1723 & 1.2328 & 0.8782 & 1.7307 & 0.2255 & NA\\
+Dest IND & -0.3498 & 0.2083 & 0.7048 & 0.4677 & 1.0621 & 0.0942 & NA\\
+Dest JAX & 0.3757 & 0.4273 & 1.4561 & 0.6278 & 3.3769 & 0.3800 & NA\\
+Dest JFK & 0.6877 & 0.3526 & 1.9891 & 0.9935 & 3.9821 & 0.0522 & NA\\
+Dest LAS & 0.1188 & 0.1506 & 1.1261 & 0.8371 & 1.5149 & 0.4312 & NA\\
+Dest LAX & 0.1437 & 0.1678 & 1.1546 & 0.8297 & 1.6067 & 0.3926 & NA\\
+Dest LGA & 0.7168 & 0.2333 & 2.0478 & 1.2936 & 3.2418 & 0.0023 & NA\\
+Dest LIT & 0.0620 & 0.2841 & 1.0640 & 0.6082 & 1.8612 & 0.8273 & NA\\
+Dest MCI & -0.1230 & 0.2020 & 0.8842 & 0.5941 & 1.3160 & 0.5429 & NA\\
+Dest MCO & 1.2287 & 0.4468 & 3.4167 & 1.4179 & 8.2334 & 0.0064 & NA\\
+Dest MDW & -0.1015 & 0.3738 & 0.9035 & 0.4329 & 1.8857 & 0.7862 & NA\\
+Dest MEM & -0.7419 & 0.2974 & 0.4762 & 0.2652 & 0.8552 & 0.0132 & NA\\
+Dest MIA & 0.2058 & 0.2817 & 1.2285 & 0.7056 & 2.1390 & 0.4656 & NA\\
+Dest MKE & -0.1275 & 0.2710 & 0.8803 & 0.5164 & 1.5007 & 0.6383 & NA\\
+Dest MSN & -0.4417 & 0.2834 & 0.6430 & 0.3680 & 1.1233 & 0.1203 & NA\\
+Dest MSP & -0.2507 & 0.1884 & 0.7783 & 0.5371 & 1.1277 & 0.1844 & NA\\
+Dest MSY & 0.4912 & 0.4489 & 1.6342 & 0.6753 & 3.9551 & 0.2749 & NA\\
+Dest OGG & -0.0440 & 0.6132 & 0.9570 & 0.2862 & 3.1999 & 0.9428 & NA\\
+Dest OKC & -0.1490 & 0.2206 & 0.8616 & 0.5580 & 1.3303 & 0.5002 & NA\\
+Dest OMA & -0.5867 & 0.3364 & 0.5562 & 0.2868 & 1.0785 & 0.0823 & NA\\
+Dest ONT & 0.0281 & 0.2098 & 1.0285 & 0.6806 & 1.5544 & 0.8934 & NA\\
+Dest ORF & -0.3528 & 0.3033 & 0.7027 & 0.3868 & 1.2767 & 0.2457 & NA\\
+Dest PBI & 0.8240 & 0.3446 & 2.2796 & 1.1567 & 4.4924 & 0.0175 & NA\\
+Dest PDX & -0.2006 & 0.2457 & 0.8182 & 0.5044 & 1.3272 & 0.4149 & NA\\
+Dest PHL & 0.2948 & 0.2348 & 1.3429 & 0.8458 & 2.1322 & 0.2104 & NA\\
+Dest PHX & 0.1006 & 0.2437 & 1.1058 & 0.6845 & 1.7864 & 0.6802 & NA\\
+Dest PIT & -0.6010 & 0.2589 & 0.5483 & 0.3293 & 0.9128 & 0.0210 & NA\\
+Dest PNS & -0.7974 & 0.3445 & 0.4505 & 0.2286 & 0.8877 & 0.0214 & NA\\
+Dest PSP & 0.1813 & 0.3229 & 1.1987 & 0.6348 & 2.2635 & 0.5750 & NA\\
+Dest PVD & 0.0620 & 0.4279 & 1.0639 & 0.4582 & 2.4704 & 0.8849 & NA\\
+Dest RDU & 0.0771 & 0.2119 & 1.0802 & 0.7117 & 1.6394 & 0.7163 & NA\\
+Dest RIC & -0.4684 & 0.2469 & 0.6260 & 0.3850 & 1.0178 & 0.0589 & NA\\
+Dest RNO & 0.3394 & 0.2545 & 1.4041 & 0.8508 & 2.3172 & 0.1834 & NA\\
+Dest RSW & 1.6141 & 0.4579 & 5.0235 & 2.0395 & 12.3738 & 0.0005 & NA\\
+Dest SAN & 0.4324 & 0.2409 & 1.5410 & 0.9589 & 2.4763 & 0.0738 & NA\\
+Dest SAT & -0.0147 & 0.1725 & 0.9854 & 0.7016 & 1.3839 & 0.9320 & NA\\
+Dest SAV & 0.1226 & 0.2746 & 1.1305 & 0.6584 & 1.9410 & 0.6555 & NA\\
+Dest SBA & 0.3322 & 0.3932 & 1.3941 & 0.6428 & 3.0232 & 0.3989 & NA\\
+Dest SDF & -0.3130 & 0.3106 & 0.7312 & 0.3967 & 1.3478 & 0.3144 & NA\\
+Dest SEA & 0.3684 & 0.1759 & 1.4455 & 1.0224 & 2.0436 & 0.0371 & NA\\
+Dest SFO & 0.3305 & 0.1771 & 1.3917 & 0.9820 & 1.9721 & 0.0631 & NA\\
+Dest SJC & -0.1361 & 0.3017 & 0.8727 & 0.4818 & 1.5807 & 0.6522 & NA\\
+Dest SJU & -0.6106 & 0.4066 & 0.5430 & 0.2439 & 1.2092 & 0.1344 & NA\\
+Dest SLC & -0.0786 & 0.1950 & 0.9244 & 0.6297 & 1.3570 & 0.6872 & NA\\
+Dest SMF & 0.2075 & 0.2261 & 1.2307 & 0.7886 & 1.9205 & 0.3594 & NA\\
+Dest SNA & -0.2048 & 0.2382 & 0.8148 & 0.5097 & 1.3024 & 0.3907 & NA\\
+Dest SRQ & 2.6026 & 0.3602 & 13.4989 & 6.6421 & 27.4339 & 0.0000 & NA\\
+Dest STL & -0.1828 & 0.2066 & 0.8330 & 0.5546 & 1.2510 & 0.3771 & NA\\
+Dest SYR & -0.6668 & 0.3695 & 0.5133 & 0.2480 & 1.0625 & 0.0722 & NA\\
+Dest TPA & 1.6329 & 0.4519 & 5.1188 & 2.1027 & 12.4610 & 0.0004 & NA\\
+Dest TUL & 0.0348 & 0.2314 & 1.0354 & 0.6566 & 1.6328 & 0.8804 & NA\\
+Dest TUS & 0.4246 & 0.2043 & 1.5290 & 1.0227 & 2.2860 & 0.0386 & NA\\
+Dest TYS & -0.1890 & 0.2333 & 0.8278 & 0.5229 & 1.3104 & 0.4186 & NA\\
+Dest VPS & -0.1420 & 0.4381 & 0.8676 & 0.3662 & 2.0556 & 0.7461 & NA\\
+Dest Other & -0.0028 & 0.1786 & 0.9972 & 0.7015 & 1.4174 & 0.9873 & NA\\
+year2024 & 0.6606 & 0.3152 & 1.9359 & 1.0408 & 3.6010 & 0.0370 & 0.0969\\
+year2025 & 0.3131 & 0.5151 & 1.3676 & 0.4961 & 3.7704 & 0.5438 & 0.6604\\
+month10 & -0.2836 & 0.3674 & 0.7531 & 0.3654 & 1.5524 & 0.4409 & 0.5766\\
+month11 & -1.0056 & 0.5130 & 0.3658 & 0.1333 & 1.0043 & 0.0510 & 0.1155\\
+month12 & -1.7197 & 0.6012 & 0.1791 & 0.0548 & 0.5850 & 0.0046 & 0.0221\\
+weekdayTue & -0.4462 & 0.4988 & 0.6400 & 0.2397 & 1.7086 & 0.3717 & 0.5431\\
+weekdayWed & 0.4567 & 0.5410 & 1.5788 & 0.5442 & 4.5801 & 0.3993 & 0.5431\\
+weekdayThu & 0.6144 & 0.5129 & 1.8486 & 0.6735 & 5.0740 & 0.2319 & 0.3943\\
+weekdayFri & 0.8156 & 0.4970 & 2.2606 & 0.8497 & 6.0141 & 0.1020 & 0.1926\\
+weekdaySat & 0.2777 & 0.5209 & 1.3201 & 0.4735 & 3.6807 & 0.5944 & 0.6787\\
+weekdaySun & -0.0827 & 0.4635 & 0.9206 & 0.3697 & 2.2928 & 0.8585 & 0.9122\\
+month periodMiddle & -1.0038 & 0.3696 & 0.3665 & 0.1770 & 0.7586 & 0.0070 & 0.0278\\
+month periodLate & -0.6286 & 0.3486 & 0.5333 & 0.2685 & 1.0594 & 0.0725 & 0.1540\\
+dep period00-05 & 0.0685 & 0.1600 & 1.0709 & 0.7815 & 1.4675 & 0.6689 & 0.7336\\
+dep period12-17 & 0.0803 & 0.1103 & 1.0836 & 0.8722 & 1.3463 & 0.4671 & 0.5881\\
+dep period18-23 & 0.3486 & 0.1543 & 1.4171 & 1.0458 & 1.9202 & 0.0247 & 0.0699\\
+arr period00-05 & 0.2367 & 0.1155 & 1.2671 & 1.0093 & 1.5907 & 0.0414 & 0.1006\\
+arr period12-17 & -0.1000 & 0.0897 & 0.9049 & 0.7583 & 1.0797 & 0.2664 & 0.4313\\
+arr period18-23 & 0.1984 & 0.1146 & 1.2195 & 0.9732 & 1.5282 & 0.0845 & 0.1691\\
+distance 1000 & 1.6987 & 0.6289 & 5.4668 & 1.5849 & 18.8566 & 0.0073 & 0.0278\\
+elapsed 100 & -1.6032 & 0.5180 & 0.2013 & 0.0726 & 0.5579 & 0.0022 & 0.0123\\
+thanksgiving & -1.6807 & 0.6935 & 0.1862 & 0.0476 & 0.7295 & 0.0160 & 0.0495\\
+year end & 1.8561 & 0.7121 & 6.3987 & 1.5748 & 25.9985 & 0.0097 & 0.0328\\
+hq origin AA & 0.9701 & 0.2703 & 2.6382 & 1.5496 & 4.4916 & 0.0004 & 0.0027\\
+hq origin DL & -0.9563 & 0.2356 & 0.3843 & 0.2417 & 0.6112 & 0.0001 & 0.0007\\
+hq origin F9 & 0.0322 & 0.3337 & 1.0327 & 0.5354 & 1.9919 & 0.9232 & 0.9512\\
+hq origin UA & 0.0040 & 0.1669 & 1.0040 & 0.7228 & 1.3947 & 0.9808 & 0.9808\\
+hq dest AA & 1.2748 & 0.3259 & 3.5780 & 1.8835 & 6.7971 & 0.0001 & 0.0010\\
+hq dest DL & -1.6431 & 0.3124 & 0.1934 & 0.1045 & 0.3577 & 0.0000 & 0.0000\\
+hq dest F9 & -0.3341 & 0.3344 & 0.7160 & 0.3707 & 1.3829 & 0.3186 & 0.4924\\
+hq dest UA & 0.3144 & 0.2059 & 1.3694 & 0.9131 & 2.0538 & 0.1279 & 0.2289\\
+\bottomrule
+\end{longtable}
+
+The intercept is a mathematical reference combination and is not
+presented as a typical passenger risk. Airport contrasts depend on the
+stated reference and grouping rule. Airline main effects and HQ
+deviations must be combined where applicable. Probabilities are obtained
+by adding all applicable coefficients and applying the logistic
+transformation.
+
+\subsection*{Appendix: exact prediction
+formulas}\label{appendix-exact-prediction-formulas}
+\addcontentsline{toc}{subsection}{Appendix: exact prediction formulas}
+
+\textbf{Baseline}
+
+Intercept only.
+
+\textbf{Full}
+
+\texttt{Intercept} + \texttt{airline} + \texttt{origin} +
+\texttt{dest\_group} + \texttt{year} + \texttt{month} + \texttt{weekday}
++ \texttt{month\_period} + \texttt{dep\_period} + \texttt{arr\_period} +
+\texttt{distance\_1000} + \texttt{elapsed\_100} + \texttt{thanksgiving}
++ \texttt{year\_end} + \texttt{hq\_origin\_AA} + \texttt{hq\_origin\_DL}
++ \texttt{hq\_origin\_F9} + \texttt{hq\_origin\_UA} +
+\texttt{hq\_dest\_AA} + \texttt{hq\_dest\_DL} + \texttt{hq\_dest\_F9} +
+\texttt{hq\_dest\_UA}
+
+\textbf{Final}
+
+\texttt{Intercept} + \texttt{airline} + \texttt{origin} +
+\texttt{dest\_group} + \texttt{month} + \texttt{month\_period} +
+\texttt{arr\_period} + \texttt{distance\_1000} + \texttt{elapsed\_100} +
+\texttt{thanksgiving} + \texttt{year\_end} + \texttt{hq\_origin\_AA} +
+\texttt{hq\_origin\_DL} + \texttt{hq\_origin\_F9} +
+\texttt{hq\_origin\_UA} + \texttt{hq\_dest\_AA} + \texttt{hq\_dest\_DL}
++ \texttt{hq\_dest\_F9} + \texttt{hq\_dest\_UA}
+
+\subsection*{Appendix: Numerical Diagnostics and
+Implementation}\label{appendix-numerical-diagnostics-and-implementation}
+\addcontentsline{toc}{subsection}{Appendix: Numerical Diagnostics and
+Implementation}
+
+All logistic models are fitted via sparse Newton scoring minimizing the
+exact same unpenalized binomial log-likelihood as R's
+\texttt{glm(...,\ family\ =\ binomial())}; an independent numerical
+check confirms a maximum coefficient difference of 1.37e-10. Automated
+fitting checks enforce full-rank design matrices, finite coefficients,
+likelihood convergence, negligible score residuals, and well-conditioned
+Fisher information matrices. Consistent with binomial logistic
+regression, diagnostics focus on probability calibration, temporal
+dependence, sparse support, and specification stability rather than
+Gaussian residual assumptions.
+
+\begin{tabular}{lrrrrr}
+\toprule
+model & Params & iterations & max score & information rcond & clusters\\
+\midrule
+Full & 136 & 8 & 0 & 5.1e-06 & 274\\
+Final & 125 & 8 & 0 & 6.4e-06 & 274\\
+\bottomrule
+\end{tabular}
+
+For deployment in the shared Shiny application, the frozen
+\texttt{Final} model, preprocessing rules, and prediction interface are
+exported to \texttt{cancellation\_model\_bundle.rds}. Automated
+verification on November 2025 schedules confirms that stripping
+post-flight and outcome columns does not alter predictions and that
+saving/reloading the bundle reproduces outputs identically. Reported
+flight-level probability bounds represent pointwise approximate 95\%
+confidence intervals for the estimated mean probability under
+training-date clustering, rather than prediction intervals covering
+binary realizations or unobserved future shocks.
+
+\subsection*{Appendix: Final-model variable-group
+tests}\label{appendix-final-model-variable-group-tests}
+\addcontentsline{toc}{subsection}{Appendix: Final-model variable-group
+tests}
+
+The following approximate joint Wald F tests summarize the refitted
+Final model. Covariance uses FlightDate-clustered score contributions
+with corrections \((n-1)/(n-k)\) and \(G/(G-1)\); group tests use an
+approximate \(F_{q,G-1}\) reference, where \(q\) is the number of tested
+coefficients. BH adjustment is applied across the retained groups as a
+separate testing family.
+
+\begin{tabular}{lrrrrr}
+\toprule
+Group & F & df1 & df2 & p & BH p\\
+\midrule
+Airline & 14.35968 & 3 & 273 & 0.00000 & 0.00000\\
+Origin & 5.49324 & 12 & 273 & 0.00000 & 0.00000\\
+Destination & 63.16171 & 89 & 273 & 0.00000 & 0.00000\\
+Month & 3.61873 & 3 & 273 & 0.01368 & 0.01492\\
+Month\_period & 3.11072 & 2 & 273 & 0.04615 & 0.04615\\
+Arrival\_period & 7.29965 & 3 & 273 & 0.00010 & 0.00020\\
+Distance & 8.33498 & 1 & 273 & 0.00420 & 0.00630\\
+Scheduled\_elapsed & 11.48432 & 1 & 273 & 0.00081 & 0.00138\\
+Thanksgiving & 6.45623 & 1 & 273 & 0.01161 & 0.01393\\
+Year\_end & 6.91487 & 1 & 273 & 0.00903 & 0.01204\\
+HQ\_origin & 6.79257 & 4 & 273 & 0.00003 & 0.00008\\
+HQ\_destination & 14.13870 & 4 & 273 & 0.00000 & 0.00000\\
+\bottomrule
+\end{tabular}
+
+These tests are descriptive follow-up summaries, not a second
+variable-selection step. Their p-values can differ from the full-model
+screening results because the conditioning model has changed. Neither
+these tests nor the coefficient intervals account for the earlier
+screening process.
+
+\end{document}
