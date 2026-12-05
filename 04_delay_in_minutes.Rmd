@@ -62,6 +62,9 @@ table {font-size:13px;} .main-container {max-width:1100px;}
 </style>
 
 # 4 Delay in minutes
+
+This section draws on the delay analyses in `03_delay_timebands_ZH.Rmd` and `03_technical_report_ZH.Rmd`. It covers descriptive statistics, predictors, model selection, November testing, and factor analysis. All numerical results come from the saved outputs of the original 03 workflow. This Rmd recomputes test scores from saved November flight-level predictions and observed outcomes, checks them against the original metrics, and preserves the frozen models.
+
 ## 4.1 Descriptive
 
 The response variables are departure delay (`DepDelay`) and arrival delay (`ArrDelay`), both measured in minutes. Positive values indicate lateness and negative values indicate early departure or arrival. The analysis includes flights that were neither canceled nor diverted and had a valid delay measurement for the relevant outcome. Early flights and extreme delays are retained.
