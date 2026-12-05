@@ -1230,7 +1230,7 @@ other_predicted <- sum(
 ) / sum(other_days$flights)
 ```
 
-The five dates with the most cancellations account for `r pct(top_cancel_share)` of November cancellations. Underestimation also persists across the other `r nrow(other_days)` dates: the observed rate is `r pct(other_observed)`, versus `r pct(other_predicted)` predicted. The daily plot therefore shows both concentrated spikes and a broader probability mismatch. Weather and operational disruptions are possible missing predictors, but these diagnostics do not establish the causes of the November spikes.
+The five dates with the most cancellations account for `r pct(top_cancel_share)` of November cancellations. Underestimation also persists across the other `r nrow(other_days)` dates: the observed rate is `r pct(other_observed)`, versus `r pct(other_predicted)` predicted. The daily plot therefore shows both concentrated spikes and a broader probability mismatch. The daily plot shows several sharp cancellation spikes that the model does not capture. An important external context is the 2025 federal government shutdown: citing shutdown-related air traffic control staffing constraints, the FAA introduced flight reductions at 40 high-traffic airports beginning November 7, with the restrictions lifted on November 17 [1,2]. The government shutdown and FAA restrictions may help explain November's elevated cancellation rate and the model's underestimation. However, we did not separately estimate how much of the observed increase in cancellations was caused by these events.
 
 ## 3.5 Conditional Associations and Limitations {-}
 
@@ -1292,7 +1292,13 @@ tab(a[, .(
 
 Weather accounts for `r pct(r$eda$reasons[CancellationCode=='B', share_of_cancellations], 1)` of recorded training cancellations, followed by carrier and National Aviation System reasons. These post-event codes are excluded from prediction. Their composition motivates investigating forecast-time operational information, but cannot explain particular regression coefficients or establish the causes of November test spikes.
 
-The model identifies historical conditional patterns, but November's underestimation limits its use as an absolute risk estimate. Outputs should be presented as exploratory schedule-based estimates, alongside the demonstrated calibration limitations. Missing forecast-time weather, aircraft-rotation and congestion information, limited holiday support, and possible cross-date dependence constrain interpretation and generalization.
+The model identifies historical conditional patterns, but November's underestimation limits its use as an absolute risk estimate. The government shutdown and FAA flight restrictions illustrate how unusual operating conditions can weaken predictions based only on schedules and calendar variables. Missing forecast-time weather, staffing, capacity restrictions and aircraft-rotation information, together with limited holiday support and possible cross-date dependence, constrain generalization. Outputs should therefore be presented as exploratory historical estimates rather than reliable real-time cancellation probabilities.
+
+# References {-}
+
+1. Federal Aviation Administration. (2025, November 6). *DOT & FAA announce temporary 10% reduction in flights at 40 airports.* [Official announcement](https://www.faa.gov/newsroom/dot-faa-announce-temporary-10-reduction-flights-40-airports).
+
+2. Federal Aviation Administration. (2025, November 16). *DOT & FAA announce termination of FAA emergency order, return to normal operations.* [Official announcement](https://www.faa.gov/newsroom/dot-faa-announce-termination-faa-emergency-order-return-normal-operations).
 
 # Appendix {-}
 
@@ -1348,17 +1354,6 @@ for (nm in names(r$specification)) {
   }
 }
 ```
-
-## Appendix: Numerical Diagnostics and Implementation {-}
-
-All logistic models are fitted via sparse Newton scoring minimizing the exact same unpenalized binomial log-likelihood as R's `glm(..., family = binomial())`; an independent numerical check confirms a maximum coefficient difference of `r sprintf('%.2e', r$verification$max_coefficient_difference)`. Automated fitting checks enforce full-rank design matrices, finite coefficients, likelihood convergence, negligible score residuals, and well-conditioned Fisher information matrices. Consistent with binomial logistic regression, diagnostics focus on probability calibration, temporal dependence, sparse support, and specification stability rather than Gaussian residual assumptions.
-
-```{r numerical-diagnostics}
-tab(r$tables$diagnostics, digits = 7)
-```
-
-For deployment in the shared Shiny application, the frozen `Final` model, preprocessing rules, and prediction interface are exported to `cancellation_model_bundle.rds`. Automated verification on November 2025 schedules confirms that stripping post-flight and outcome columns does not alter predictions and that saving/reloading the bundle reproduces outputs identically. Reported flight-level probability bounds represent pointwise approximate 95% confidence intervals for the estimated mean probability under training-date clustering, rather than prediction intervals covering binary realizations or unobserved future shocks.
-
 
 ## Appendix: Final-model variable-group tests {-}
 
