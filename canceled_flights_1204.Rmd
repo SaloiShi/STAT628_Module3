@@ -1,0 +1,1377 @@
+---
+title: "Flight Cancellation: Logistic Regression, Time Patterns, and Probability Reliability"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    number_sections: true
+    toc: false
+    keep_tex: true
+  html_document:
+    number_sections: true
+    toc: true
+    toc_float: true
+    self_contained: true
+documentclass: article
+fontsize: 11pt
+geometry: margin=0.85in
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \usepackage{array}
+  - \usepackage{longtable}
+  - \linespread{1.02}
+  - \raggedbottom
+  - \setlength{\emergencystretch}{3em}
+  - \AtBeginDocument{\pagestyle{plain}}
+params:
+  data_file: "flights_cleaned.csv"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  fig.pos = "htbp",
+  out.width = "100%",
+  fig.width = 8,
+  fig.height = 4.5
+)
+# All analysis functions are included in this Rmd.
+# Cancellation analysis: ordinary, unpenalized binomial logistic regression.
+# Sparse Newton scoring minimizes the SAME likelihood as glm(..., binomial()).
+# The sparse implementation avoids constructing a large dense design matrix.
+library(data.table)
+library(Matrix)
+library(ggplot2)
+
+clock_hour <- function(x) {
+  z <- suppressWarnings(as.integer(as.character(x)))
+  good <- !is.na(z) & z >= 0 & (z == 2400 | (z < 2400 & z %% 100 < 60))
+  if (!all(good)) stop('Invalid scheduled HHMM; inspect the source rows.')
+  ((z %/% 100) %% 24) + (z %% 100)/60
+}
+
+calendar_flags <- function(date) {
+  date <- as.Date(date)
+  yr <- as.integer(format(date, '%Y'))
+  nov1 <- as.Date(sprintf('%d-11-01', yr))
+  thanksgiving <- nov1 + (4-as.integer(format(nov1,'%w'))+7) %% 7 + 21
+  data.table(is_thanksgiving_period=as.integer(abs(as.numeric(date-thanksgiving))<=3),
+             is_year_end_period=as.integer(format(date,'%m-%d')>='12-20' & format(date,'%m-%d')<='12-31'))
+}
+
+read_cancellation <- function(path) {
+  cols <- c('FlightDate','Year','Month','DayofMonth','DayOfWeek','Reporting_Airline',
+            'Origin','Dest','CRSDepTime','CRSArrTime','Cancelled','CancellationCode',
+            'Distance','CRSElapsedTime','is_thanksgiving_period','is_year_end_period',
+            'use_cancel','split','Diverted')
+  d <- fread(path,select=cols,colClasses=list(character=c('CRSDepTime','CRSArrTime')),showProgress=FALSE)
+  d <- d[use_cancel==TRUE]
+  stopifnot(all(d$Cancelled %in% 0:1),all(d$Diverted==0),!anyNA(d[,..cols]))
+  d[,FlightDate:=as.Date(FlightDate)]
+  expected <- d[,fcase(Year %in% 2023:2024 & Month %in% 9:12,'train',
+                       Year==2025 & Month==9,'train',Year==2025 & Month==10,'validation',
+                       Year==2025 & Month==11,'test',default=NA_character_)]
+  stopifnot(!anyNA(expected),identical(expected,d$split))
+  stopifnot(identical(d$Year,as.integer(format(d$FlightDate,'%Y'))),
+            identical(d$Month,as.integer(format(d$FlightDate,'%m'))),
+            identical(d$DayofMonth,as.integer(format(d$FlightDate,'%d'))),
+            identical(d$DayOfWeek,as.integer(format(d$FlightDate,'%u'))))
+  flags <- calendar_flags(d$FlightDate)
+  stopifnot(identical(flags$is_thanksgiving_period,d$is_thanksgiving_period),
+            identical(flags$is_year_end_period,d$is_year_end_period))
+  d[,`:=`(dep_hour=clock_hour(CRSDepTime),arr_hour=clock_hour(CRSArrTime))]
+  d
+}
+
+learn_preprocessing <- function(d,threshold=2000L) {
+  counts <- d[,.(flights=.N,cancellations=sum(Cancelled)),by=Dest]
+  common <- sort(counts[flights>=threshold,Dest])
+  if (!'ORD' %in% common) stop('ORD reference destination absent.')
+  list(threshold=threshold,common_dest=common,destination_counts=counts,
+       levels=list(airline=c('AA','DL','F9','UA'),origin=c('ORD',sort(setdiff(unique(d$Origin),'ORD'))),
+                   dest_group=c('ORD',setdiff(common,'ORD'),'Other'),
+                   year=as.character(sort(unique(d$Year))),month=as.character(sort(unique(d$Month))),
+                   weekday=c('Mon','Tue','Wed','Thu','Fri','Sat','Sun')),
+       distance_median=median(d$Distance),elapsed_median=median(d$CRSElapsedTime))
+}
+
+make_predictors <- function(data,prep) {
+  d <- as.data.table(copy(data))
+  d[,FlightDate:=as.Date(FlightDate)]
+  if(anyNA(d$FlightDate))stop('Invalid FlightDate.')
+  d[,`:=`(Year=as.integer(format(FlightDate,'%Y')),Month=as.integer(format(FlightDate,'%m')),
+           DayofMonth=as.integer(format(FlightDate,'%d')),DayOfWeek=as.integer(format(FlightDate,'%u')))]
+  flags <- calendar_flags(d$FlightDate)
+  d[,`:=`(is_thanksgiving_period=flags$is_thanksgiving_period,is_year_end_period=flags$is_year_end_period,
+           dep_hour=clock_hour(CRSDepTime),arr_hour=clock_hour(CRSArrTime))]
+  for(nm in c('Distance','CRSElapsedTime')) if(!nm %in% names(d)) d[,(nm):=NA_real_]
+  imputed <- is.na(d$Distance)|is.na(d$CRSElapsedTime)
+  d[is.na(Distance),Distance:=prep$distance_median]
+  d[is.na(CRSElapsedTime),CRSElapsedTime:=prep$elapsed_median]
+  if(any(d$Distance<=0|d$CRSElapsedTime<=0))stop('Non-positive distance or scheduled elapsed time.')
+  x <- data.table(airline=factor(d$Reporting_Airline,levels=prep$levels$airline),
+                  origin=factor(d$Origin,levels=prep$levels$origin),
+                  dest_group=factor(fifelse(d$Dest %chin% prep$common_dest,d$Dest,'Other'),levels=prep$levels$dest_group),
+                  year=factor(d$Year,levels=prep$levels$year),month=factor(d$Month,levels=prep$levels$month),
+                  weekday=factor(prep$levels$weekday[d$DayOfWeek],levels=prep$levels$weekday),
+                  weekend=as.integer(d$DayOfWeek>=6),
+                  month_period=factor(fcase(d$DayofMonth<=10,'Early',d$DayofMonth<=20,'Middle',default='Late'),levels=c('Early','Middle','Late')),
+                  dep_night=as.integer(d$dep_hour<6|d$dep_hour>=18),
+                  arr_night=as.integer(d$arr_hour<6|d$arr_hour>=18),
+                  dep_period=factor(cut(d$dep_hour,c(0,6,12,18,24),right=FALSE,labels=c('00-05','06-11','12-17','18-23')),levels=c('06-11','00-05','12-17','18-23')),
+                  arr_period=factor(cut(d$arr_hour,c(0,6,12,18,24),right=FALSE,labels=c('00-05','06-11','12-17','18-23')),levels=c('06-11','00-05','12-17','18-23')),
+                  distance_1000=d$Distance/1000,elapsed_100=d$CRSElapsedTime/100,
+                  thanksgiving=d$is_thanksgiving_period,year_end=d$is_year_end_period)
+  for(endpoint in c('dep','arr')) for(h in 1:2) {
+    clock <- d[[paste0(endpoint,'_hour')]]
+    x[,(paste0(endpoint,'_sin',h)):=sin(2*pi*h*clock/24)]
+    x[,(paste0(endpoint,'_cos',h)):=cos(2*pi*h*clock/24)]
+  }
+  hq <- list(AA=c('DFW','DAL'),DL='ATL',F9='DEN',UA=c('ORD','MDW'))
+  for(a in names(hq)) {
+    x[,(paste0('hq_origin_',a)):=as.integer(d$Reporting_Airline==a & d$Origin %chin% hq[[a]])]
+    x[,(paste0('hq_dest_',a)):=as.integer(d$Reporting_Airline==a & d$Dest %chin% hq[[a]])]
+  }
+  attr(x,'outside_scope') <- is.na(x$airline)|is.na(x$origin)|is.na(x$year)|is.na(x$month)
+  attr(x,'pooled_category') <- !d$Dest %chin% prep$common_dest
+  attr(x,'metadata_imputed') <- imputed
+  x
+}
+
+time_terms <- list(night='dep_night + arr_night',
+                   four='dep_period + arr_period',
+                   cyclic=paste(c('dep_sin1','dep_cos1','dep_sin2','dep_cos2',
+                                  'arr_sin1','arr_cos1','arr_sin2','arr_cos2'),collapse=' + '))
+hq_terms <- paste(c(paste0('hq_origin_',c('AA','DL','F9','UA')),
+                    paste0('hq_dest_',c('AA','DL','F9','UA'))),collapse=' + ')
+make_formula <- function(time='night',hq=FALSE,explanatory=FALSE,calendar=TRUE) {
+  core <- if(calendar)paste('airline + origin + dest_group + year + month +',
+                if(explanatory)'weekend' else 'weekday',
+                '+ month_period + thanksgiving + year_end + distance_1000 + elapsed_100') else
+                'airline + origin + dest_group + weekday'
+  as.formula(paste('~',core,'+',time_terms[[time]],if(hq)paste('+',hq_terms)else''))
+}
+
+row_scale <- function(x,v) {y<-x; y@x<-y@x*v[y@i+1L]; y}
+softplus <- function(x) pmax(x,0)+log1p(exp(-abs(x)))
+
+fit_logistic <- function(formula,x,y,dates,robust=FALSE,verbose=TRUE) {
+  X <- sparse.model.matrix(formula,data=x,drop.unused.levels=FALSE)
+  if(nrow(X)!=length(y)||anyNA(X))stop('Missing predictors or dropped design rows.')
+  n<-length(y);p<-ncol(X)
+  if(as.integer(rankMatrix(crossprod(X)))[1]<p)stop('Rank-deficient model matrix; inspect redundant terms.')
+  b<-setNames(c(qlogis(mean(y)),rep(0,p-1L)),colnames(X))
+  old_loss<-Inf; converged<-FALSE
+  for(iter in 1:60) {
+    eta<-drop(X%*%b);mu<-plogis(eta);w<-mu*(1-mu)
+    H<-as.matrix(crossprod(row_scale(X,sqrt(w))))
+    U<-drop(crossprod(X,y-mu))
+    step<-tryCatch(solve(H,U),error=function(e)stop('Singular information matrix: possible separation.'))
+    current<-sum(softplus(eta)-y*eta)
+    rate<-1
+    repeat {
+      candidate<-b+rate*step
+      next_eta<-drop(X%*%candidate)
+      next_loss<-sum(softplus(next_eta)-y*next_eta)
+      if(next_loss<=current+1e-8||rate<2^-20)break
+      rate<-rate/2
+    }
+    b<-candidate
+    if(verbose)cat(sprintf('  iteration %d, NLL %.5f, max step %.3g\n',iter,next_loss,max(abs(rate*step))))
+    if(max(abs(rate*step))<1e-7 && abs(current-next_loss)<1e-6){converged<-TRUE;break}
+    old_loss<-next_loss
+  }
+  if(!converged)stop('MLE failed to converge; do not interpret its coefficients.')
+  eta<-drop(X%*%b);mu<-plogis(eta);w<-mu*(1-mu)
+  H<-as.matrix(crossprod(row_scale(X,sqrt(w))))
+  bread<-solve(H);dimnames(bread)<-list(names(b),names(b))
+  U<-drop(crossprod(X,y-mu))
+  if(max(abs(U))>1e-4)stop('Non-negligible likelihood score at fitted solution.')
+  if(max(abs(b))>20||rcond(H)<1e-12)stop('Unstable or potentially separated MLE; revise sparse categories.')
+  result<-list(coefficients=b,formula=formula,columns=colnames(X),vcov_model=bread,
+                n=n,events=sum(y),log_likelihood=-sum(softplus(eta)-y*eta),iterations=iter,
+                max_score=max(abs(U)),information_rcond=rcond(H),converged=converged)
+  if(robust) {
+    group<-factor(dates);G<-nlevels(group)
+    A<-sparseMatrix(i=as.integer(group),j=seq_len(n),x=1,dims=c(G,n))
+    S<-as.matrix(A%*%row_scale(X,y-mu))
+    meat<-crossprod(S)*G/(G-1)*(n-1)/(n-p)
+    result$vcov_cluster<-bread%*%meat%*%bread
+    result$meat_cluster<-meat;result$cluster_scores<-S
+    result$cluster_dates<-levels(group);result$clusters<-G
+  }
+  result
+}
+
+design_for <- function(model,x) {
+  X<-Matrix::sparse.model.matrix(model$formula,data=x,drop.unused.levels=FALSE)
+  if(nrow(X)!=nrow(x)||!identical(colnames(X),model$columns))stop('Prediction design differs from training.')
+  X
+}
+model_probability <- function(model,x) plogis(drop(design_for(model,x)%*%model$coefficients))
+
+probability_metrics <- function(y,p) {
+  stopifnot(length(y)==length(p),!anyNA(p),all(p>=0 & p<=1))
+  q<-pmin(pmax(p,1e-12),1-1e-12);N<-length(y);P<-sum(y);N0<-N-P
+  auc<-if(P>0&&N0>0)(sum(rank(p,ties.method='average')[y==1])-P*(P+1)/2)/(P*N0) else NA_real_
+  tied<-data.table(y=y,p=p)[,.(n=.N,k=sum(y)),by=p][order(-p)]
+  tied[,`:=`(precision=cumsum(k)/cumsum(n),recall=cumsum(k)/P)]
+  ap<-if(P>0)sum(tied$precision*tied$k/P)else NA_real_
+  cutoff<-unname(quantile(p,.9,type=1));high<-p>=cutoff
+  data.table(n=N,cancellations=P,observed_rate=mean(y),mean_prediction=mean(p),
+              log_loss=-mean(y*log(q)+(1-y)*log1p(-q)),brier=mean((y-p)^2),
+              roc_auc=auc,average_precision=ap,top_fraction=mean(high),
+              top_recall=if(P>0)sum(y[high])/P else NA_real_,
+              top_lift=if(P>0)mean(y[high])/mean(y)else NA_real_)
+}
+
+coefficient_table <- function(model) {
+  b<-model$coefficients;se<-sqrt(diag(model$vcov_cluster));df<-model$clusters-1
+  z<-b/se;crit<-qt(.975,df)
+  a<-data.table(term=names(b),estimate=as.numeric(b),se=se,lower_beta=b-crit*se,upper_beta=b+crit*se,
+                odds_ratio=exp(b),lower_or=exp(b-crit*se),upper_or=exp(b+crit*se),p_value=2*pt(-abs(z),df))
+  focus <- !grepl(
+    "^(\\(Intercept\\)$|origin|dest_group)",
+    a$term
+  )
+  a[,p_BH:=NA_real_];a[focus,p_BH:=p.adjust(p_value,'BH')]
+  a[term=='(Intercept)',`:=`(odds_ratio=NA_real_,lower_or=NA_real_,upper_or=NA_real_)]
+  a[,interpretation:=vapply(term,term_interpretation,character(1))]
+  a
+}
+
+term_interpretation <- function(term) {
+  if(term=='(Intercept)')return('Reference-category log-odds; a mathematical coding baseline, not a typical itinerary.')
+  if(grepl('^airline',term))return(paste(sub('^airline','',term),'versus AA, conditional on the other predictors retained in this model.'))
+  if(grepl('^origin',term))return(paste('Origin',sub('^origin','',term),'versus ORD.'))
+  if(grepl('^dest_group',term))return(paste('Destination group',sub('^dest_group','',term),'versus ORD.'))
+  if(grepl('^year[0-9]',term))return(paste(sub('^year','',term),'versus 2023; 2025 training evidence is September only.'))
+  if(grepl('^month[0-9]',term))return(paste('Month',sub('^month','',term),'versus September, holding holiday windows fixed.'))
+  if(grepl('^weekday',term))return(paste(sub('^weekday','',term),'versus Monday.'))
+  if(term=='weekend')return('Saturday/Sunday versus Monday-Friday.')
+  if(grepl('^month_period',term))return(paste(sub('^month_period','',term),'month versus days 1-10.'))
+  if(term=='thanksgiving')return('Thanksgiving +/-3-day window versus outside, conditional on calendar and route terms.')
+  if(term=='year_end')return('December 20-31 window versus outside, conditional on calendar and route terms.')
+  if(term=='distance_1000')return('Per additional 1,000 miles, holding scheduled elapsed time and airport categories fixed.')
+  if(term=='elapsed_100')return('Per additional 100 scheduled minutes, holding distance and airport categories fixed.')
+  if(term %in% c('dep_night','arr_night'))return(paste(if(term=='dep_night')'Departure'else'Arrival','18:00-05:59 versus 06:00-17:59, local scheduled clock.'))
+  if(grepl('^(dep|arr)_period',term))return(paste(term,'versus 06:00-11:59 for the corresponding local scheduled clock.'))
+  if(grepl('_(sin|cos)',term))return('Cyclic time-basis coefficient; combine all sine/cosine terms to interpret the time pattern.')
+  if(grepl('^hq_',term))return(paste(term,'compares flag 1 with flag 0, conditional on the other retained predictors; this is not a causal HQ-location effect.'))
+  paste('Conditional log-odds coefficient for',term)
+}
+
+# All candidate groups are eligible for removal.
+predictor_groups <- list(
+  Airline = "airline",
+  Origin = "origin",
+  Destination = "dest_group",
+  Year = "year",
+  Month = "month",
+  Weekday = "weekday",
+  Month_period = "month_period",
+  Departure_period = "dep_period",
+  Arrival_period = "arr_period",
+  Distance = "distance_1000",
+  Scheduled_elapsed = "elapsed_100",
+  Thanksgiving = "thanksgiving",
+  Year_end = "year_end",
+  HQ_origin = paste0(
+    "hq_origin_", c("AA", "DL", "F9", "UA")
+  ),
+  HQ_destination = paste0(
+    "hq_dest_", c("AA", "DL", "F9", "UA")
+  )
+)
+
+joint_tests <- function(model) {
+
+  answer <- rbindlist(lapply(
+    names(predictor_groups),
+    function(label) {
+
+      terms <- predictor_groups[[label]]
+
+      patterns <- vapply(terms, function(term) {
+        if (term %in% c("year", "month")) {
+          paste0("^", term, "[0-9]")
+        } else {
+          paste0("^", term)
+        }
+      }, character(1))
+
+      ix <- grep(
+        paste(patterns, collapse = "|"),
+        names(model$coefficients)
+      )
+
+      if (length(ix) == 0L) return(NULL)
+
+      b <- model$coefficients[ix]
+      V <- model$vcov_cluster[ix, ix, drop = FALSE]
+      q <- length(ix)
+
+      F_value <- tryCatch(
+        as.numeric(crossprod(b, solve(V, b))) / q,
+        error = function(e) NA_real_
+      )
+
+      data.table(
+        group = label,
+        F = F_value,
+        df1 = q,
+        df2 = model$clusters - 1L,
+        p_value = pf(
+          F_value, q, model$clusters - 1L,
+          lower.tail = FALSE
+        )
+      )
+    }
+  ))
+
+  if (nrow(answer) == 0L) {
+    return(data.table(
+      group = character(),
+      F = numeric(),
+      df1 = integer(),
+      df2 = integer(),
+      p_value = numeric(),
+      p_BH = numeric()
+    ))
+  }
+
+  answer[, p_BH := p.adjust(p_value, method = "BH")]
+
+  answer
+}
+
+predict_cancellation <- function(new_flights, bundle) {
+  x <- make_predictors(
+    new_flights, bundle$preprocessing
+  )
+
+  outside <- attr(x, 'outside_scope')
+
+  answer <- data.table::data.table(
+    cancel_probability = rep(NA_real_, nrow(x)),
+    probability_lower = rep(NA_real_, nrow(x)),
+    probability_upper = rep(NA_real_, nrow(x)),
+    outside_scope = outside,
+    pooled_category = attr(x, 'pooled_category'),
+    metadata_imputed = attr(x, 'metadata_imputed')
+  )
+
+  ok <- which(!outside)
+
+  for (ix in split(
+    ok, ceiling(seq_along(ok) / 5000)
+  )) {
+    X <- as.matrix(
+      design_for(bundle$model, x[ix])
+    )
+
+    eta <- drop(
+      X %*% bundle$model$coefficients
+    )
+
+    se <- sqrt(pmax(
+      0,
+      rowSums(
+        (X %*% bundle$model$vcov_cluster) * X
+      )
+    ))
+
+    critical <- stats::qt(
+      .975, bundle$model$clusters - 1
+    )
+
+    answer[ix, `:=`(
+      cancel_probability = stats::plogis(eta),
+      probability_lower = stats::plogis(
+        eta - critical * se
+      ),
+      probability_upper = stats::plogis(
+        eta + critical * se
+      )
+    )]
+  }
+
+  answer
+}
+
+rate_summary <- function(d,by) d[,.(flights=.N,cancellations=sum(Cancelled),rate=mean(Cancelled)),by=by]
+save_plot <- function(g,name,out,width=9,height=5) {
+  ggsave(file.path(out,'figures',paste0(name,'.png')),g,width=width,height=height,dpi=150,bg='white')
+}
+theme_cancel <- function() theme_minimal(base_size=12)+theme(panel.grid.minor=element_blank(),legend.position='bottom')
+
+make_eda <- function(d,out) {
+  tr<-d[split=='train']
+  tables<-list(split=rate_summary(d,'split'),monthly=rate_summary(d,c('Year','Month','split')),
+               airline=rate_summary(tr,'Reporting_Airline'),airport=rate_summary(tr,'Origin'),
+               holiday=rate_summary(tr,c('is_thanksgiving_period','is_year_end_period')),
+               weekday=rate_summary(tr,'DayOfWeek'))
+  tables$split<-tables$split[match(c('train','validation','test'),split)]
+  daily<-rate_summary(tr,c('FlightDate','Year'))[order(FlightDate)]
+  daily[,rolling:=frollsum(cancellations,7,align='right')/frollsum(flights,7,align='right'),by=Year]
+  g<-ggplot(daily,aes(FlightDate,rate))+geom_point(size=1.5,alpha=.6,color='#247987')+
+    geom_line(aes(y=rolling),color='#C16937',linewidth=.7,na.rm=TRUE)+facet_wrap(~Year,scales='free_x',ncol=1)+
+    scale_y_continuous(labels=scales::label_percent())+labs(x=NULL,y='Daily cancellation rate',
+      caption='Points: daily rates. Line: trailing 7-day rate. Training data only.')+theme_cancel()
+  save_plot(g,'01_daily_training',out,height=7)
+  
+  for(endpoint in c('dep','arr')) {
+    bins<-tr[,.(flights=.N,cancellations=sum(Cancelled)),by=.(Reporting_Airline,hour=floor(get(paste0(endpoint,'_hour'))))]
+    bins[,rate:=cancellations/flights]
+    grid<-CJ(Reporting_Airline=c('AA','DL','F9','UA'),hour=0:23)
+    bins<-merge(grid,bins,by=c('Reporting_Airline','hour'),all.x=TRUE)[order(Reporting_Airline,hour)]
+        g <- ggplot(bins, aes(hour + .5, rate)) +
+      geom_point(size = 2, color = '#247987', na.rm = TRUE) +
+      facet_wrap(~Reporting_Airline,ncol=2)+scale_x_continuous(breaks=seq(0,24,3),limits=c(0,24))+
+      scale_y_continuous(labels=scales::label_percent())+labs(x=paste('Scheduled local',if(endpoint=='dep')'departure'else'arrival','hour'),
+        y='Cancellation rate', caption='One dot per observed one-hour bin; unobserved bins are not assigned zero risk.')+theme_cancel()
+    save_plot(g,paste0('03_',endpoint,'_clock'),out,height=5.8)
+    tables[[paste0(endpoint,'_clock')]]<-bins
+    byyear<-tr[,.(flights=.N,cancellations=sum(Cancelled)),by=.(Year,Reporting_Airline,hour=floor(get(paste0(endpoint,'_hour'))))]
+    byyear[,rate:=cancellations/flights]
+    tables[[paste0(endpoint,'_clock_year')]]<-byyear
+  }
+  rawhq<-copy(tr)
+  rawhq[,hq_origin:=as.integer((Reporting_Airline=='AA' & Origin %chin% c('DFW','DAL'))|
+    (Reporting_Airline=='DL' & Origin=='ATL')|(Reporting_Airline=='F9' & Origin=='DEN')|(Reporting_Airline=='UA' & Origin %chin% c('ORD','MDW')))]
+  rawhq[,hq_dest:=as.integer((Reporting_Airline=='AA' & Dest %chin% c('DFW','DAL'))|
+    (Reporting_Airline=='DL' & Dest=='ATL')|(Reporting_Airline=='F9' & Dest=='DEN')|(Reporting_Airline=='UA' & Dest %chin% c('ORD','MDW')))]
+  tables$hq_origin<-rate_summary(rawhq,c('Reporting_Airline','hq_origin'))
+  tables$hq_dest<-rate_summary(rawhq,c('Reporting_Airline','hq_dest'))
+  reason<-tr[Cancelled==1,.(cancellations=.N),by=CancellationCode]
+  reason[,`:=`(share_of_cancellations=cancellations/sum(cancellations),rate_all_flights=cancellations/nrow(tr))]
+  tables$reasons<-reason
+  for(nm in names(tables))fwrite(tables[[nm]],file.path(out,'tables',paste0(nm,'.csv')))
+  tables
+}
+
+calibration_groups <- function(y,p,dates,groups=10) {
+  breaks<-unique(as.numeric(quantile(p,seq(0,1,length.out=groups+1),type=1)))
+  group<-if(length(breaks)<2)rep(1L,length(p))else as.integer(cut(p,breaks,include.lowest=TRUE))
+  a<-data.table(y=y,p=p,date=dates,group=group)
+  result<-a[,.(flights=.N,cancellations=sum(y),predicted=mean(p),observed=mean(y)),by=group]
+  # Residual-based cluster standard errors for the fixed historical risk bins.
+  z<-a[,.(k=sum(y),n=.N),by=.(group,date)]
+  z<-merge(z,result[,.(group,observed,flights)],by='group')
+  ses<-z[,.(se=sqrt(sum((k-n*observed)^2)*.N/(.N-1))/first(flights),dates=.N),by=group]
+  result<-merge(result,ses,by='group')
+  result[,`:=`(lower=pmax(0,observed-qt(.975,dates-1)*se),upper=pmin(1,observed+qt(.975,dates-1)*se))]
+  result
+}
+
+verify_sparse_glm <- function() {
+  set.seed(628)
+  x<-data.table(a=factor(sample(c('A','B','C'),2000,TRUE)),z=rnorm(2000))
+  eta<--3+.4*(x$a=='B')-.3*(x$a=='C')+.2*x$z
+  y<-rbinom(2000,1,plogis(eta));dates<-rep(1:40,each=50)
+  sparse<-fit_logistic(~a+z,x,y,dates,robust=TRUE,verbose=FALSE)
+  ordinary<-glm(y~a+z,data=x,family=binomial())
+  stopifnot(max(abs(coef(ordinary)-sparse$coefficients))<1e-6,
+            max(abs(vcov(ordinary)-sparse$vcov_model))<1e-5,
+            all(eigen(sparse$vcov_cluster,symmetric=TRUE,only.values=TRUE)$values>=-1e-10))
+  list(max_coefficient_difference=max(abs(coef(ordinary)-sparse$coefficients)),
+       max_model_covariance_difference=max(abs(vcov(ordinary)-sparse$vcov_model)))
+}
+
+run_cancellation <- function(
+  data_file, out = 'cancel_outputs_1202'
+) {
+  dir.create(out, showWarnings = FALSE, recursive = TRUE)
+
+  for (v in c('tables', 'figures')) {
+    dir.create(
+      file.path(out, v), showWarnings = FALSE
+    )
+  }
+
+  check <- verify_sparse_glm()
+  d <- read_cancellation(data_file)
+  eda <- make_eda(d, out)
+
+  tr <- d[split == 'train']
+  validation <- d[split == 'validation']
+  te <- d[split == 'test']
+
+  prep <- learn_preprocessing(tr)
+  xtr <- make_predictors(tr, prep)
+  xv <- make_predictors(validation, prep)
+
+    # Full model contains ALL candidate predictor groups.
+  full_terms <- unique(unlist(
+    predictor_groups,
+    use.names = FALSE
+  ))
+
+  full_formula <- reformulate(full_terms)
+
+  full <- fit_logistic(
+    full_formula,
+    xtr, tr$Cancelled, tr$FlightDate,
+    robust = TRUE,
+    verbose = FALSE
+  )
+
+  # One screening round using training data only.
+  screening <- joint_tests(full)
+
+  if (any(!is.finite(screening$p_BH))) {
+    stop(
+      "A full-model group test failed. ",
+      "Inspect the covariance or sparse groups before screening."
+    )
+  }
+
+  alpha <- 0.05
+  screening[, retained := p_BH < alpha]
+
+  retained_groups <- screening[
+    retained == TRUE,
+    group
+  ]
+
+  retained_terms <- unique(unlist(
+    predictor_groups[retained_groups],
+    use.names = FALSE
+  ))
+
+  # No predictor is forced into the final model.
+  final_formula <- if (length(retained_terms) > 0L) {
+    reformulate(retained_terms)
+  } else {
+    ~1
+  }
+
+  selected <- fit_logistic(
+    final_formula,
+    xtr, tr$Cancelled, tr$FlightDate,
+    robust = TRUE,
+    verbose = FALSE
+  )
+
+  winner <- "Final"
+
+  # Prediction and interpretation use the same model.
+  explanatory <- selected
+
+  baseline <- fit_logistic(
+    ~1,
+    xtr, tr$Cancelled, tr$FlightDate,
+    robust = TRUE,
+    verbose = FALSE
+  )
+
+  candidates <- list(
+    Baseline = list(formula = ~1),
+    Full = list(formula = full_formula),
+    Final = list(formula = final_formula)
+  )
+
+  fits <- list(
+    Baseline = baseline,
+    Full = full,
+    Final = selected
+  )
+
+  # Validation evaluates the fixed models.
+  # It does not select the final predictor set.
+  selection <- rbindlist(lapply(names(fits), function(nm) {
+
+    cbind(
+      data.table(
+        model = nm,
+        parameters = length(fits[[nm]]$coefficients)
+      ),
+      probability_metrics(
+        validation$Cancelled,
+        model_probability(fits[[nm]], xv)
+      )
+    )
+  }))
+
+  environment(selected$formula) <- baseenv()
+
+  bundle <- list(
+    model = selected,
+    preprocessing = prep,
+    selected_model = winner,
+    training_cutoff = as.character(max(tr$FlightDate)),
+    calibrated = FALSE
+  )
+
+  # Store the prediction helpers inside one website-ready RDS.
+  api <- new.env(parent = asNamespace('data.table'))
+
+  for (nm in c(
+    'clock_hour', 'calendar_flags', 'make_predictors',
+    'design_for', 'predict_cancellation'
+  )) {
+    fn <- get(nm, mode = 'function')
+    environment(fn) <- api
+    api[[nm]] <- fn
+  }
+
+  bundle$predict <- api$predict_cancellation
+
+  predicted <- bundle$predict(te, bundle)
+  p <- predicted$cancel_probability
+
+  test_scores <- rbind(
+    cbind(
+      data.table(model = 'Training-rate baseline'),
+      probability_metrics(
+        te$Cancelled, rep(mean(tr$Cancelled), nrow(te))
+      )
+    ),
+    cbind(
+      data.table(model = winner),
+      probability_metrics(te$Cancelled, p)
+    )
+  )
+
+  coef_selected <- coefficient_table(selected)
+  coef_explanatory <- coefficient_table(explanatory)
+  joint <- joint_tests(explanatory)
+
+  groupcal <- calibration_groups(
+    te$Cancelled, p, te$FlightDate
+  )
+
+  day <- data.table(
+    date = te$FlightDate,
+    y = te$Cancelled,
+    p = p
+  )[, .(
+    flights = .N,
+    cancellations = sum(y),
+    observed = mean(y),
+    predicted = mean(p)
+  ), by = date][order(date)]
+
+  g <- ggplot(groupcal, aes(predicted, observed)) +
+    geom_abline(
+      slope = 1, intercept = 0,
+      linetype = 2, color = 'grey50'
+    ) +
+    geom_errorbar(
+      aes(ymin = lower, ymax = upper),
+      width = 0, color = '#247987', alpha = 0.7
+    ) +
+    geom_point(size = 2.5, color = '#247987') +
+    scale_x_continuous(labels = scales::label_percent()) +
+    scale_y_continuous(labels = scales::label_percent()) +
+    labs(
+      x = 'Mean predicted cancellation probability',
+      y = 'Observed cancellation rate'
+    ) +
+    theme_cancel()
+
+  save_plot(g, '05_test_calibration', out)
+
+  g <- ggplot(day, aes(date, observed)) +
+    geom_point(color = '#247987') +
+    geom_line(aes(y = predicted), color = '#C16937') +
+    scale_y_continuous(labels = scales::label_percent()) +
+    labs(
+      x = NULL,
+      y = 'Cancellation rate',
+      caption = 'Dots: observed rates. Line: mean model predictions.'
+    ) +
+    theme_cancel()
+
+  save_plot(g, '06_test_daily', out)
+
+  # Display non-airport contrasts; full coefficients remain in Appendix.
+  focus <- coef_explanatory[
+    term != "(Intercept)" &
+      !grepl("^(origin|dest_group)", term)
+  ]
+
+  if (nrow(focus) > 0L) {
+
+    g <- ggplot(
+      focus,
+      aes(odds_ratio, reorder(term, odds_ratio))
+    ) +
+      geom_vline(
+        xintercept = 1,
+        linetype = 2,
+        color = "grey60"
+      ) +
+      geom_errorbar(
+        aes(xmin = lower_or, xmax = upper_or),
+        orientation = "y",
+        width = .2,
+        color = "#247987"
+      ) +
+      geom_point(color = "#247987") +
+      scale_x_log10() +
+      labs(
+        x = "Adjusted odds ratio (log scale)",
+        y = NULL,
+        caption = paste(
+          "Final model.",
+          "Pointwise 95% intervals clustered by FlightDate."
+        )
+      ) +
+      theme_cancel()
+
+  } else {
+
+    g <- ggplot() +
+      annotate(
+        "text", x = 0, y = 0,
+        label = "No non-airport contrasts retained."
+      ) +
+      theme_void()
+  }
+
+  save_plot(
+    g, "04_explanatory_odds_ratios", out,
+    height = 7
+  )
+
+  diagnostics <- data.table(
+    model = c("Full", "Final"),
+    parameters = c(
+      length(full$coefficients),
+      length(selected$coefficients)
+    ),
+    iterations = c(
+      full$iterations, selected$iterations
+    ),
+    max_score = c(
+      full$max_score, selected$max_score
+    ),
+    information_rcond = c(
+      full$information_rcond,
+      selected$information_rcond
+    ),
+    clusters = c(
+      full$clusters, selected$clusters
+    )
+  )
+
+  meta <- c(
+    'FlightDate', 'Reporting_Airline', 'Origin', 'Dest',
+    'CRSDepTime', 'CRSArrTime'
+  )
+
+  prediction_table <- cbind(te[, ..meta], predicted)
+
+  schedule <- te[
+    1:10,
+    c(meta, 'Distance', 'CRSElapsedTime'),
+    with = FALSE
+  ]
+
+  stopifnot(
+    !anyNA(p),
+    all(predicted$probability_lower <= p),
+    all(predicted$probability_upper >= p),
+    isTRUE(all.equal(
+      bundle$predict(schedule, bundle),
+      predicted[1:10]
+    ))
+  )
+
+  saveRDS(
+    bundle,
+    'cancellation_model_bundle.rds'
+  )
+
+  reloaded <- readRDS(
+    'cancellation_model_bundle.rds'
+  )
+
+  stopifnot(isTRUE(all.equal(
+    reloaded$predict(schedule, reloaded),
+    predicted[1:10]
+  )))
+
+  tables <- list(
+    selection = selection,
+    test_metrics = test_scores,
+    selected_coefficients = coef_selected,
+    explanatory_coefficients = coef_explanatory,
+    joint_tests = joint,
+    calibration = groupcal,
+    test_daily = day,
+    diagnostics = diagnostics
+  )
+
+  for (nm in names(tables)) {
+    fwrite(
+      tables[[nm]],
+      file.path(out, 'tables', paste0(nm, '.csv'))
+    )
+  }
+
+  fwrite(
+    prediction_table,
+    file.path(out, 'cancellation_test_predictions.csv')
+  )
+
+  list(
+    eda = eda,
+    tables = tables,
+    selected_model = winner,
+    screening = screening,
+    full_model_coefficients = coefficient_table(full),
+    specification = lapply(candidates, function(z) {
+      paste(deparse(z$formula), collapse = ' ')
+    }),
+    selected_coefficients = coef_selected,
+    explanatory_coefficients = coef_explanatory,
+    examples = prediction_table[1:8],
+    prep = prep,
+    cor_distance_elapsed = cor(
+      tr$Distance, tr$CRSElapsedTime
+    ),
+    verification = check,
+    session = capture.output(sessionInfo())
+  )
+}
+
+data_file <- Sys.getenv(
+  'CANCEL_DATA_FILE', params$data_file
+)
+out <- tempfile('cancel_report_')
+r <- run_cancellation(data_file, out)
+
+tab <- function(x, digits = 3) {
+
+  if (!knitr::is_latex_output()) {
+    return(knitr::kable(
+      x,
+      digits = digits,
+      row.names = FALSE,
+      format.args = list(big.mark = ",")
+    ))
+  }
+
+  x <- as.data.frame(x)
+
+  # PDF 系数表省略重复的长解释列
+  if ("interpretation" %in% names(x)) {
+    x$interpretation <- NULL
+  }
+
+  definition_table <- identical(
+    names(x),
+    c("Predictor", "Definition")
+  )
+
+  short_names <- c(
+    estimate = "Coef.",
+    se = "SE",
+    odds_ratio = "OR",
+    lower_or = "Lower",
+    upper_or = "Upper",
+    p_value = "p",
+    p_BH = "BH p",
+    observed_rate = "Observed",
+    mean_prediction = "Predicted",
+    log_loss = "Log loss",
+    roc_auc = "AUC",
+    average_precision = "AP",
+    parameters = "Params",
+    group = "Group",
+    term = "Term"
+  )
+
+  matched <- names(x) %in% names(short_names)
+
+  names(x)[matched] <- unname(
+    short_names[names(x)[matched]]
+  )
+
+  names(x) <- gsub("_", " ", names(x), fixed = TRUE)
+
+  # 缩短附录中的参数标签，不改变参数或数值
+  if ("Term" %in% names(x)) {
+    x$Term <- sub("^dest_group", "Dest ", x$Term)
+    x$Term <- sub("^origin", "Origin ", x$Term)
+    x$Term <- sub("^airline", "Airline ", x$Term)
+    x$Term <- gsub("_", " ", x$Term, fixed = TRUE)
+  }
+
+  # 短表保持完整；附录长表允许跨页
+  long_table <- nrow(x) > 25L
+
+  latex <- as.character(knitr::kable(
+    x,
+    format = "latex",
+    booktabs = TRUE,
+    longtable = long_table,
+    row.names = FALSE,
+    linesep = "",
+    digits = digits,
+    format.args = list(big.mark = ",")
+  ))
+
+  lines <- strsplit(latex, "\n", fixed = TRUE)[[1]]
+
+  # 仅变量定义表使用可换行的解释列
+  if (definition_table) {
+    start <- which(
+      grepl("\\begin{tabular}", lines, fixed = TRUE)
+    )[1]
+
+    lines[start] <- paste0(
+      "\\begin{tabular}{l",
+      ">{\\raggedright\\arraybackslash}p{10cm}}"
+    )
+  }
+
+  # 附录跨页时重复表头
+  if (long_table) {
+    header_end <- which(trimws(lines) == "\\midrule")
+
+    if (length(header_end) >= 1L) {
+      lines <- append(
+        lines,
+        "\\endhead",
+        after = header_end[1]
+      )
+    }
+  }
+
+  knitr::asis_output(paste(lines, collapse = "\n"))
+}
+
+fig <- function(name) {
+  knitr::include_graphics(
+    file.path(out, 'figures', paste0(name, '.png'))
+  )
+}
+
+pct <- function(x, digits = 3) {
+  sprintf(paste0('%.', digits, 'f%%'), 100*x)
+}
+
+sel <- r$selected_model
+metrics <- r$tables$test_metrics
+raw <- metrics[model == sel]
+base <- metrics[model == 'Training-rate baseline']
+ct <- r$explanatory_coefficients
+```
+
+
+# 3 Flight Cancellation Analysis & Prediction {-}
+
+## 3.1 Exploratory Patterns of Flight Cancellations {-}
+
+Following the cohort scope, feature definitions, and chronological split in Section 2, all descriptive summaries below use the cancellation-eligible training partition (`r format(r$eda$split[split=='train', flights], big.mark=',')` non-diverted flights; overall cancellation rate `r pct(r$eda$split[split=='train', rate])`). Because these marginal summaries do not control for confounding across routes, airports, or schedules, adjusted conditional associations are examined in Section 3.5.
+
+### 3.1.1 Daily cancellation patterns {-}
+
+```{r training-daily}
+fig('01_daily_training')
+```
+
+Daily cancellation rates stay near zero on most operating days but exhibit sharp, isolated spikes reaching 4%–6%, with the trailing seven-day rate (total cancellations divided by total flights in the rolling window) highlighting multi-day disruption waves. 
+
+### 3.1.2 Scheduled departure and arrival times {-}
+
+```{r departure-clock}
+fig('03_dep_clock')
+```
+
+```{r arrival-clock}
+fig('03_arr_clock')
+```
+
+Hourly cancellation rates vary nonlinearly across airlines. AA and F9 show more pronounced evening increases in the departure profiles, while arrival profiles also vary across hours. Sparse overnight bins are less precise, and unobserved hours are left blank. These unadjusted patterns motivate the four-period coding in Section 3.2; they do not establish that changing scheduled time changes cancellation risk or identify aircraft-rotation mechanisms.
+
+### 3.1.3 Airline and holiday comparisons {-}
+
+```{r airline-descriptive}
+a <- copy(r$eda$airline)[order(-rate)]
+a[, rate := pct(rate)]
+tab(a[, .(
+  Airline = Reporting_Airline,
+  Flights = flights,
+  Cancelled = cancellations,
+  Rate = rate
+)], digits = 0)
+```
+
+F9 has the highest raw cancellation rate (`r pct(r$eda$airline[Reporting_Airline=='F9',rate])`), followed by AA (`r pct(r$eda$airline[Reporting_Airline=='AA',rate])`), UA (`r pct(r$eda$airline[Reporting_Airline=='UA',rate])`), and DL (`r pct(r$eda$airline[Reporting_Airline=='DL',rate])`).
+
+These differences describe the observed flight mix, rather than a ranking of management efficiency. Airlines serve different routes, airports, and schedules, which are considered in the regression analysis.
+
+```{r holiday-support}
+a <- copy(r$eda$holiday)
+a[, Window := fcase(
+  is_thanksgiving_period == 1L, "Thanksgiving (+/-3 days)",
+  is_year_end_period == 1L, "Year-end (Dec 20-31)",
+  default = "Regular dates"
+)]
+a[, rate := pct(rate)]
+tab(a[, .(
+  Window,
+  Flights = flights,
+  Cancelled = cancellations,
+  Rate = rate
+)], digits = 0)
+```
+
+The December 20–31 year-end window records a higher raw cancellation rate (`r pct(r$eda$holiday[is_year_end_period==1, rate])`) than regular operating dates (`r pct(r$eda$holiday[is_thanksgiving_period==0 & is_year_end_period==0, rate])`), whereas the Thanksgiving window is substantially lower (`r pct(r$eda$holiday[is_thanksgiving_period==1, rate])`). However, the Thanksgiving window contains only `r r$eda$holiday[is_thanksgiving_period==1, cancellations]` training cancellations across a small number of holiday dates, leaving limited statistical support; these raw differences reflect specific historical dates rather than proving that Thanksgiving travel is systematically safer.
+
+### 3.1.4 Headquarters comparisons {-}
+
+Using the airline-specific own-HQ metropolitan definitions from Section 2 (`HQ = 1` for a carrier's own HQ region; `HQ = 0` otherwise), origin and destination patterns are summarized separately below.
+
+**Origin HQ status**
+
+```{r hq-origin-support}
+a <- copy(r$eda$hq_origin)
+a[, rate := pct(rate)]
+
+tab(a[, .(
+  Airline = Reporting_Airline,
+  HQ = hq_origin,
+  Flights = flights,
+  Cancelled = cancellations,
+  Rate = rate
+)], digits = 0)
+```
+
+**Destination HQ status**
+
+```{r hq-destination-support}
+a <- copy(r$eda$hq_dest)
+a[, rate := pct(rate)]
+
+tab(a[, .(
+  Airline = Reporting_Airline,
+  HQ = hq_dest,
+  Flights = flights,
+  Cancelled = cancellations,
+  Rate = rate
+)], digits = 0)
+```
+
+AA has higher raw cancellation rates for its own-HQ groups at both endpoints, while DL and F9 show lower rates at both endpoints. UA shows a lower rate for HQ origins but a higher rate for HQ destinations. Thus, the descriptive evidence does not support a uniform HQ advantage or disadvantage across airlines.
+
+Group sizes and cancellation counts also differ substantially. For example, the DL destination-HQ group contains only `r r$eda$hq_dest[Reporting_Airline=='DL' & hq_dest==1,cancellations]` cancellations. These comparisons motivate airline-specific HQ terms, but sparse events and differences in route and calendar composition limit direct interpretation.
+
+## 3.2 Predictor Construction and Feature Encoding {-}
+
+```{r predictor-coding}
+coding <- data.frame(
+  Predictor = c(
+    "Airline",
+    "Origin",
+    "Destination",
+    "Year",
+    "Month",
+    "Weekday",
+    "Month period",
+    "Departure period",
+    "Arrival period",
+    "Distance",
+    "Scheduled elapsed",
+    "Holiday windows",
+    "HQ indicators"
+  ),
+  Coding = c(
+    "AA / DL / F9 / UA",
+    "13 origin airports",
+    paste0(length(r$prep$common_dest), " airports (n >= 2,000); Other"),
+    "2023 / 2024 / 2025",
+    "Sep / Oct / Nov / Dec",
+    "Mon-Sun",
+    "Early (1-10) / Middle (11-20) / Late (21-end)",
+    "00-05 / 06-11 / 12-17 / 18-23 (local)",
+    "00-05 / 06-11 / 12-17 / 18-23 (local)",
+    "Miles / 1,000",
+    "Scheduled minutes / 100",
+    "Thanksgiving (+/-3 days); Year-end (Dec 20-31)",
+    "8 binary flags (4 carriers x origin/dest HQ)"
+  ),
+  Reference = c(
+    "AA",
+    "ORD",
+    "ORD",
+    "2023",
+    "Sep",
+    "Mon",
+    "Early (1-10)",
+    "06-11",
+    "06-11",
+    "-",
+    "-",
+    "Regular dates",
+    "0 (Non-HQ)"
+  )
+)
+
+knitr::kable(
+  coding,
+  row.names = FALSE,
+  booktabs = TRUE
+)
+```
+
+To prevent post-departure data leakage, realized departure/arrival clocks, delays, taxi durations, actual elapsed time, and cancellation codes are excluded; airfield elevation is also omitted because it is completely collinear with origin fixed effects, and `weekday` is included without a redundant `weekend` indicator. Local scheduled departure and arrival clocks (`HHMM`) are grouped into four six-hour periods (mapping `2400` to `00–05` while preserving `FlightDate`), and all categorical factors use reference coding relative to high-volume baselines. To avoid quasi-complete separation from rare airports with zero observed training cancellations, destinations with fewer than 2,000 training flights are pooled into `Other`—a stability rule learned strictly from training counts and frozen for validation and testing (retaining `r length(r$prep$common_dest)` individual destinations).
+
+Scheduled `Distance` and `Scheduled elapsed` time are strongly correlated in the training set (`r sprintf('r = %.3f', r$cor_distance_elapsed)`). Both are retained as scaled linear controls (`Miles / 1,000` and `Scheduled minutes / 100`), so their conditional coefficients represent narrow adjustments holding airports and the other itinerary measure fixed and should be interpreted jointly rather than as isolated route effects.
+
+## 3.3 Model Specification and Variable Selection {-}
+
+### 3.3.1 Full Model and Variable-Group Screening {-}
+
+Let \(Y_i = 1\) if scheduled flight \(i\) is cancelled and \(Y_i = 0\) otherwise. We model the pre-departure cancellation probability via unpenalized binomial logistic regression:
+
+\[
+Y_i \mid \mathbf{x}_i \sim \operatorname{Bernoulli}(p_i),
+\qquad
+\log\left(\frac{p_i}{1-p_i}\right)
+=
+\beta_0 + \sum_{j=1}^{K}\beta_j x_{ij}.
+\]
+
+The full model includes all candidates in Section 3.2, using the reference coding shown in that table. All 15 predictor groups are screened once using approximate joint Wald F tests with covariance clustered by FlightDate. Each factor is tested jointly; origin-HQ and destination-HQ indicators form separate four-coefficient groups.
+
+Groups with BH-adjusted p < 0.05 are retained, and the remaining groups are removed. No predictor is forced into the final model.
+
+```{r full-model-screening}
+tab(r$screening, digits = 5)
+```
+
+Of the `r nrow(r$screening)` groups, `r sum(r$screening$retained)` are retained; `r paste(gsub('_', ' ', r$screening[retained == FALSE, group], fixed = TRUE), collapse = ', ')` do not meet the screening criterion. These decisions concern conditional evidence in the full model, not the absence of a relationship with cancellation.
+
+### 3.3.2 Final Model and October Validation Performance {-}
+
+We refit the logistic regression once on the training partition using only the `r sum(r$screening$retained)` retained predictor groups (`r nrow(r$selected_coefficients)` total parameters; exact model formulas are listed in the Appendix). Screening is not repeated after refitting, and this single final model is frozen for both out-of-time probability prediction (Section 3.4) and conditional factor interpretation (Section 3.5).
+
+Following the chronological split in Section 2, October 2025 serves as an independent validation benchmark comparing the `Final` model against both the unscreened `Full` model and a constant training-rate `Baseline`. Validation metrics are used purely for out-of-time comparison and do not alter which predictors are retained.
+
+```{r selection-table}
+v_base <- r$tables$selection[model == "Baseline"]
+v_full <- r$tables$selection[model == "Full"]
+v_fin  <- r$tables$selection[model == "Final"]
+
+a <- r$tables$selection[, .(
+  Model = model,
+  Params = parameters,
+  Predicted = pct(mean_prediction),
+  `Log loss` = log_loss,
+  Brier = brier,
+  AUC = roc_auc,
+  AP = average_precision
+)]
+
+tab(a, digits = 6)
+```
+
+In October, Final improves on Baseline in ranking (AUC `r sprintf('%.3f', v_fin$roc_auc)` versus 0.500) and log loss (`r sprintf('%.6f', v_fin$log_loss)` versus `r sprintf('%.6f', v_base$log_loss)`), but not Brier score. Relative to Full, screening reduces parameters from `r v_full$parameters` to `r v_fin$parameters`, while AUC falls from `r sprintf('%.3f', v_full$roc_auc)` to `r sprintf('%.3f', v_fin$roc_auc)` and log loss increases slightly. Final is retained under the prespecified training-set screening rule, rather than because it performs best on validation.
+
+## 3.4 Historical Test Performance (November 2025) {-}
+
+### 3.4.1 Overall Predictive Performance {-}
+
+The frozen final model selected in Section 3.3 is evaluated out-of-time on the November 2025 test partition without probability recalibration or intercept adjustment.
+
+```{r test-results}
+a <- copy(metrics[, .(
+  Model = model,
+  Observed = pct(observed_rate),
+  Predicted = pct(mean_prediction),
+  `Log loss` = log_loss,
+  Brier = brier,
+  AUC = roc_auc,
+  AP = average_precision
+)])
+
+tab(a, digits = 6)
+```
+
+November's observed cancellation rate is `r pct(raw$observed_rate)`, compared with a mean prediction of `r pct(raw$mean_prediction)`. Final provides limited ranking ability (AUC `r sprintf('%.3f', raw$roc_auc)`), but its log loss (`r sprintf('%.6f', raw$log_loss)`) and Brier score (`r sprintf('%.6f', raw$brier)`) are worse than Baseline. Thus, ranking above chance does not translate into accurate absolute probabilities. November is a retrospective historical evaluation, not a newly untouched test, because its outcomes were inspected during earlier project development.
+
+### 3.4.2 Probability Calibration and Daily Disruption Dynamics {-}
+
+```{r calibration-plot}
+fig('05_test_calibration')
+```
+
+Risk-group observed rates lie above mean predictions, indicating systematic underestimation. Vertical bars are approximate pointwise 95% confidence intervals for observed group rates, using date-clustered standard errors; they are not uncertainty intervals for individual flight outcomes.
+
+```{r daily-test}
+fig('06_test_daily')
+```
+
+```{r concentration-summary, include=FALSE}
+daily_summary <- copy(r$tables$test_daily)
+setorder(daily_summary, -cancellations, date)
+
+top_days <- head(daily_summary, 5L)
+other_days <- daily_summary[
+  !date %in% top_days$date
+]
+
+top_cancel_share <- sum(top_days$cancellations) /
+  sum(daily_summary$cancellations)
+
+other_observed <- sum(other_days$cancellations) /
+  sum(other_days$flights)
+
+other_predicted <- sum(
+  other_days$predicted * other_days$flights
+) / sum(other_days$flights)
+```
+
+The five dates with the most cancellations account for `r pct(top_cancel_share)` of November cancellations. Underestimation also persists across the other `r nrow(other_days)` dates: the observed rate is `r pct(other_observed)`, versus `r pct(other_predicted)` predicted. The daily plot therefore shows both concentrated spikes and a broader probability mismatch. Weather and operational disruptions are possible missing predictors, but these diagnostics do not establish the causes of the November spikes.
+
+## 3.5 Conditional Associations and Limitations {-}
+
+```{r final-findings-helpers, include=FALSE}
+fmt_or <- function(trm) {
+  z <- ct[term == trm]
+  if (nrow(z) == 0L) return("not retained")
+
+  sprintf(
+    "OR = %.2f, 95%% CI [%.2f, %.2f]",
+    z$odds_ratio, z$lower_or, z$upper_or
+  )
+}
+```
+
+All estimates below come from the same Final model used for prediction. Covariance is clustered across `r r$tables$diagnostics[model=='Final', clusters]` training dates, with finite-sample corrections and t-based pointwise intervals. This allows within-date dependence but not unrestricted dependence across dates. Because screening used the same training data, inference remains exploratory and does not account for selection uncertainty. Complete coefficients and refitted group tests are provided in the Appendix.
+
+### 3.5.1 Adjusted factor associations {-}
+
+```{r odds-ratio-figure}
+fig('04_explanatory_odds_ratios')
+```
+
+Each dot shows an estimated odds ratio, and the horizontal line shows its 95% confidence interval. After accounting for the other variables in the model, values above 1 indicate higher cancellation odds and values below 1 indicate lower odds for the comparison shown. These are comparisons of odds, not cancellation probabilities. Because several comparisons are tested, we use BH-adjusted p-values below 0.05 to identify statistically supported associations. The confidence intervals are not adjusted for multiple testing, so an interval that excludes 1 does not always meet this criterion. Airport coefficients are listed separately in the Appendix.
+
+**Scheduled arrival time.** Relative to 06:00–11:59, arrivals at 00–05 have higher adjusted cancellation odds (OR = 1.74, 95% CI [1.16, 2.60]). Evening arrivals at 18–23 also have higher estimated odds (OR = 1.51, 95% CI [1.04, 2.20]); however, the p-value increases from 0.030 before adjustment to 0.054 after BH adjustment, narrowly exceeding the prespecified 0.05 threshold. This suggests an evening increase, with weaker statistical support after accounting for multiple comparisons. Evidence for the 12–17 contrast is insufficient. These are adjusted historical associations and do not establish that changing a flight's arrival time would reduce cancellation risk.
+
+**Calendar patterns.** The year-end window is associated with higher odds (`r fmt_or('year_end')`), with substantial uncertainty. Thanksgiving has lower estimated odds (`r fmt_or('thanksgiving')`), but only `r r$eda$holiday[is_thanksgiving_period==1,cancellations]` training cancellations support that window. These conditional historical contrasts do not establish a generally safer holiday travel period. Year, weekday, and departure period did not meet the full-model screening criterion.
+
+**Airlines and HQ.** F9 has higher odds than AA for the model's non-own-HQ reference comparison (`r fmt_or('airlineF9')`); DL and UA airline contrasts do not meet the BH criterion. HQ terms describe deviations beyond additive airline and airport patterns: AA's origin and destination deviations are positive, DL's are negative, and F9's and UA's individual deviations are inconclusive. An HQ coefficient alone is not a direct comparison of an airline's HQ flights against all its other flights; applicable airline, airport, and HQ terms must be combined. These findings do not establish a universal HQ advantage.
+
+**Itinerary controls.** Distance and scheduled elapsed time are strongly correlated (`r sprintf('r = %.3f', r$cor_distance_elapsed)`). Their coefficients condition on one another and the airport factors, so they should not be interpreted as independent physical effects of flying farther or longer.
+
+### 3.5.2 Cancellation reasons and prediction limits {-}
+
+```{r cancellation-reasons}
+a <- copy(r$eda$reasons)[order(-cancellations)]
+
+a[, Reason := fcase(
+  CancellationCode == "A", "A: Carrier",
+  CancellationCode == "B", "B: Weather",
+  CancellationCode == "C", "C: National Aviation System",
+  CancellationCode == "D", "D: Security",
+  default = as.character(CancellationCode)
+)]
+
+a[, `:=`(
+  `Share of cancellations` = pct(share_of_cancellations, 1),
+  `Rate across all flights` = pct(rate_all_flights, 3)
+)]
+
+tab(a[, .(
+  Reason,
+  Cancellations = cancellations,
+  `Share of cancellations`,
+  `Rate across all flights`
+)], digits = 0)
+```
+
+Weather accounts for `r pct(r$eda$reasons[CancellationCode=='B', share_of_cancellations], 1)` of recorded training cancellations, followed by carrier and National Aviation System reasons. These post-event codes are excluded from prediction. Their composition motivates investigating forecast-time operational information, but cannot explain particular regression coefficients or establish the causes of November test spikes.
+
+The model identifies historical conditional patterns, but November's underestimation limits its use as an absolute risk estimate. Outputs should be presented as exploratory schedule-based estimates, alongside the demonstrated calibration limitations. Missing forecast-time weather, aircraft-rotation and congestion information, limited holiday support, and possible cross-date dependence constrain interpretation and generalization.
+
+# Appendix {-}
+
+## Appendix: selected predictive-model coefficients {-}
+
+```{r selected-coefficients}
+tab(
+  r$selected_coefficients[, .(
+    term, estimate, se,
+    odds_ratio, lower_or, upper_or,
+    p_value, p_BH, interpretation
+  )],
+  digits = 4
+)
+```
+
+These are the Final model's coefficients and date-clustered pointwise intervals. BH-adjusted coefficient p-values are reported for non-intercept, non-airport contrasts; other entries are left missing. The same fitted coefficients generate the flight-level probabilities. Reported inference does not account for preceding variable selection.
+
+## Appendix: full candidate-model coefficients {-}
+
+```{r explanatory-coefficients}
+tab(
+  r$full_model_coefficients[, .(
+    term, estimate, se,
+    odds_ratio, lower_or, upper_or,
+    p_value, p_BH, interpretation
+  )],
+  digits = 4
+)
+```
+
+The intercept is a mathematical reference combination and is not presented as a typical passenger risk. Airport contrasts depend on the stated reference and grouping rule. Airline main effects and HQ deviations must be combined where applicable. Probabilities are obtained by adding all applicable coefficients and applying the logistic transformation.
+
+## Appendix: exact prediction formulas {-}
+
+```{r exact-formulas, results='asis'}
+for (nm in names(r$specification)) {
+
+  f <- stats::as.formula(r$specification[[nm]])
+  term_names <- attr(stats::terms(f), "term.labels")
+
+  cat("**", nm, "**\n\n", sep = "")
+
+  if (length(term_names) == 0L) {
+    cat("Intercept only.\n\n")
+  } else {
+    entries <- c("Intercept", term_names)
+
+    cat(
+      paste0("`", entries, "`", collapse = " + "),
+      "\n\n"
+    )
+  }
+}
+```
+
+## Appendix: Numerical Diagnostics and Implementation {-}
+
+All logistic models are fitted via sparse Newton scoring minimizing the exact same unpenalized binomial log-likelihood as R's `glm(..., family = binomial())`; an independent numerical check confirms a maximum coefficient difference of `r sprintf('%.2e', r$verification$max_coefficient_difference)`. Automated fitting checks enforce full-rank design matrices, finite coefficients, likelihood convergence, negligible score residuals, and well-conditioned Fisher information matrices. Consistent with binomial logistic regression, diagnostics focus on probability calibration, temporal dependence, sparse support, and specification stability rather than Gaussian residual assumptions.
+
+```{r numerical-diagnostics}
+tab(r$tables$diagnostics, digits = 7)
+```
+
+For deployment in the shared Shiny application, the frozen `Final` model, preprocessing rules, and prediction interface are exported to `cancellation_model_bundle.rds`. Automated verification on November 2025 schedules confirms that stripping post-flight and outcome columns does not alter predictions and that saving/reloading the bundle reproduces outputs identically. Reported flight-level probability bounds represent pointwise approximate 95% confidence intervals for the estimated mean probability under training-date clustering, rather than prediction intervals covering binary realizations or unobserved future shocks.
+
+
+## Appendix: Final-model variable-group tests {-}
+
+The following approximate joint Wald F tests summarize the refitted Final model. Covariance uses FlightDate-clustered score contributions with corrections \((n-1)/(n-k)\) and \(G/(G-1)\); group tests use an approximate \(F_{q,G-1}\) reference, where \(q\) is the number of tested coefficients. BH adjustment is applied across the retained groups as a separate testing family.
+
+```{r final-group-tests-appendix}
+if (nrow(r$tables$joint_tests) > 0L) {
+  tab(r$tables$joint_tests, digits = 5)
+} else {
+  knitr::asis_output(
+    "The final model is intercept-only; no predictor groups remain."
+  )
+}
+```
+
+These tests are descriptive follow-up summaries, not a second variable-selection step. Their p-values can differ from the full-model screening results because the conditioning model has changed. Neither these tests nor the coefficient intervals account for the earlier screening process.
