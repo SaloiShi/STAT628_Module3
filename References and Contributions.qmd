@@ -35,8 +35,8 @@ execute:
 | Contributions | Yu Lu | Liya Shi | Wanyun Si |
 | :--- | :--- | :--- | :--- |
 | **Code & analysis** | Responsible for departure/arrival delay modeling and Shiny app. | Responsible for ground taxi pass-through modeling.| Responsible for data cleaning, cancellation modeling and Shiny app.|
-| **Summary & report write-up** | Responsible for data cleaning, departure/arrival delay modeling section and executive summary enhancement.| Responsible for introduction, data scoping, taxi/HQ sections, and executive summary draft; integrated final technical report.| Responsible for delay prediction section and executive summary enhancement.|
-| **Presentation** | Responsible for data introduction, departure/arrival delay modeling section, integrated final slides and presentation delivery. | Responsible for overview and taxi/HQ section.  | Responsible for delay prediction section. |
+| **Summary & report write-up** | Responsible for data cleaning, departure/arrival delay modeling section and executive summary enhancement.| Responsible for introduction, data scoping, taxi/HQ sections, and executive summary draft; integrated final technical report.| Responsible for data cleaning, cancellation section and executive summary enhancement.|
+| **Presentation** | Responsible for data introduction, departure/arrival delay modeling section, integrated final slides and presentation delivery. | Responsible for overview and taxi/HQ section.  | Responsible for data preparation and cancellation prediction section. |
 
 : Summary of group member contributions across project components. {tbl-colwidths="[18,27,27,28]"}
 
