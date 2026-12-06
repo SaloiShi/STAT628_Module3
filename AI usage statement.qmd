@@ -18,7 +18,11 @@ execute:
 ---
 
 # Yu Lu
-
+### Case 1: Writing and Interpreting Model Results
+* **Tool & Version: OpenAI Codex (desktop app)
+* **Description:** Used to help organize and explain the saved model outputs in 04_delay_in_minutes.Rmd, including prediction performance, airline and HQ associations, and model limitations. AI also helped improve the clarity of the English writing.
+* **Initial Prompt:** Help me summarize these model outputs and explain the main findings for my delay report.
+* **Responsibility:**  I checked the written results against the output tables, including coefficient directions, RMSE, MAE, interval coverage, and BH-adjusted q-values, and selected the findings included in the report.
 
 
 # Liya Shi 
