@@ -1,20 +1,45 @@
 ---
-title: "Executive Summary"
-
 geometry:
   - margin=1in
+  
 format:
   pdf:
     documentclass: article
-    pdf-engine: xelatex
+    fontsize: 10pt
+    geometry:
+      - top=0.6in
+      - bottom=0.6in
+      - left=0.75in
+      - right=0.75in
     include-in-header:
       text: |
-        \usepackage{fvextra}
-        \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
-execute:
-  warning: false
-  message: false
-  echo: false
+        \pagenumbering{gobble}
 ---
+# Executive Summary
 
+## Scope of Analysis
 
+This study evaluates flight cancellation risk, arrival punctuality, and ground-taxi delay propagation across four major U.S. airlines—**American Airlines (`AA`)**, **Delta Air Lines (`DL`)**, **Frontier Airlines (`F9`)**, and **United Airlines (`UA`)**—departing from the **top 10 highest-volume origin metropolitan markets** (13 airports) during the Autumn and early-Winter travel seasons (**September–December 2023**, **September–December 2024**, and **September–November 2025**, excluding diverted flights). All models use strict forward-in-time chronological splits to prevent data leakage and support operational forecasting for **December 2025**.
+
+## Statistical Models Built
+
+* **Flight Cancellation Model:** An unpenalized binomial logistic regression screened across 15 pre-departure predictor groups (airline, airports, calendar, holiday windows, scheduled time periods, and airline-specific headquarters indicators) using date-clustered joint Wald tests.
+* **Pre-Departure Delay Model:** Separate ordinary least squares (OLS) linear regressions for signed departure and arrival delays (selected over random forests by October validation RMSE), paired with split-conformalized quantile random forests to construct individual 90% prediction intervals.
+* **Ground Taxi Pass-Through Model:** A **Hybrid Model (Piecewise OLS + LightGBM Residuals)** with conformal 90% intervals to quantify how excess runway queuing (`TaxiOut`) and gate waiting (`TaxiIn`) propagate into final arrival delays.
+
+## Main Drivers of Cancellations and On-Time (or Early) Arrivals
+
+* **Cancellation Drivers:** Historical cancellations are overwhelmingly driven by weather, alongside elevated adjusted odds for overnight arrivals, the **December 20–31** year-end peak, and `F9` relative to `AA` on non-HQ itineraries.
+* **On-Time & Early Arrival Drivers:** Morning departures and daytime arrivals are strongly associated with on-time or early arrivals, whereas afternoon/evening departures add $+4.03$ to $+5.53\text{ min}$ to departure delay and the December 20–31 window adds $+6.43\text{ min}$ to arrival delay. Among carriers, `DL` and `UA` exhibit lower adjusted arrival delays than `AA` and `F9`.
+* **Ground Congestion & HQ Hubs:**Excess TaxiOut ($>15\text{ min}$) amplifies arrival delays beyond 1:1 (+1.04 min/min), whereas TaxiIn explains only $\approx 1\%$ of delay variance. Moreover, there is no universal HQ hub advantage—airport infrastructure and congestion (e.g., ORD vs. ATL/DEN) outweigh carrier HQ status.
+
+## Recommendations for Passengers
+
+* **Book Morning Departures and Avoid Overnight Arrivals:** Departing before 9:00 AM minimizes compounding afternoon delays.
+* **Plan Extra Buffers During December 20–31:** Both cancellation odds and arrival delays rise significantly during the year-end holiday window; when possible, travel outside this peak or allow longer connection times.
+* **Prioritize Less-Congested Hubs and Lower-Variance Carriers (Not "HQ" Status):** Favor carriers with lower historical delay volatility (such as `DL` and `UA` over `F9`) and less congested hubs (such as `ATL` or `DEN` over `ORD`).
+
+## Limitations
+
+Pre-departure models rely solely on static schedules and calendar features, omitting live weather forecasts, air-traffic-control (ATC) restrictions, and aircraft-rotation status. 
+Also because the cohort covers Autumn and early-Winter months (with limited historical holiday dates, particularly around Thanksgiving), findings should not be generalized to Spring or Summer convective-weather patterns without retraining on full-year data.
