@@ -17,3 +17,31 @@ execute:
   echo: false
 ---
 
+# Yu Lu
+
+
+
+# Liya Shi 
+### Case 1: Debugging Git Workflow & Quarto/LaTeX Compilation
+* **Tool & Version:** Google Gemini (Gemini 4 Neon, Web)
+* **Description:** Used for debugging Git large-file push errors (`GH001`) and merge conflicts, fixing Quarto `cache: true` package-loading errors and inline R escaping issues, and adjusting LaTeX/PDF page margins and page numbering (`geometry`, `booktabs`, `\pagenumbering{gobble}`).
+* **Initial Prompt:** (Given screenshot) Why my code isn't working?
+* **Responsibility:** I executed all Git and Quarto commands locally in RStudio, verified that no local analysis files were lost, and inspected the compiled PDF files (`Technical-Report.pdf` and `Executive-Summary.pdf`) to confirm clean rendering.
+
+### Case 2: Editing & Condensing Report Sections
+
+* **Tool & Version:** Google Gemini (Gemini 4 Neon, Web)
+* **Description:** Used to edit, condense, and integrate my team's completed `.Rmd` modules (`canceled_flights_1204.Rmd` and `04_delay_in_minutes.Rmd`) into `Technical Report.qmd`, and to tighten wording and polish English clarity in the `Executive Summary` based on our existing results.
+* **Initial Prompt:** Help me to reorganize my report. Try to find out the duplicated contents and give me suggestions to reform them.
+* **Responsibility:** I reviewed every edited paragraph against our actual R outputs (RMSE, MAE, odds ratios, BH $q$-values, and piecewise OLS slopes), restored all essential formulas and diagnostic tables, and verified that no empirical numbers or analytical conclusions were altered.
+
+### Case 3: Standardizing Reference Citations
+
+* **Tool & Version:** Google Gemini (Gemini 4 Neon, Web)
+* **Description:** Used to format and standardize bibliography entries for external scientific articles, FAA announcements, and R packages in `References and Contributions.qmd`.
+* **Initial Prompt:** (Given the file name and websit) reform them into proper ones.
+* **Responsibility:** I manually checked all author names, publication years, journal volumes/issues, URLs, and DOIs against the original publisher pages before finalizing the reference list.
+
+
+
+# Wanyun Si
