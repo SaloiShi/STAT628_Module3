@@ -56,7 +56,7 @@ The remainder of this report is organized as follows. **Section 1** details the 
 
 # Data Scoping, Cleaning & Partitioning Strategy
 
-## Study Scope & Cohort Selection
+## 1 Study Scope & Cohort Selection
 
 To evaluate flight reliability, delay propagation, and surface congestion for passengers departing from major U.S. hubs, we construct a multi-year dataset covering Autumn and early-Winter schedules across three consecutive years: **September–December 2023**, **September–December 2024**, and **September–November 2025**. Within this study window, the historical cohort is defined by three scoping rules:
 
@@ -64,7 +64,7 @@ To evaluate flight reliability, delay propagation, and surface congestion for pa
 * **Diversion Exclusion:** Diverted flights (`Diverted == 1`) are excluded because their arrival timestamps and post-landing ground movements reflect irregular off-schedule rerouting rather than standard route operations.
 * **Top-10 Origin Metropolitan Markets:** After excluding diversions, we retain direct departures originating from the **top 10 highest-volume origin metropolitan markets** (represented by 13 origin airports) across these four carriers, while retaining all destination airports.
 
-## Data Cleaning & Feature Engineering
+## 2 Data Cleaning & Feature Engineering
 
 Prior to modeling, raw Bureau of Transportation Statistics (BTS) flight records undergo a standardized cleaning and temporal alignment pipeline (`flights_cleaned.csv`):
 
@@ -75,7 +75,7 @@ Prior to modeling, raw Bureau of Transportation Statistics (BTS) flight records 
    * `is_year_end_period`: Coded `1` from December 20 through December 31 (inclusive) to capture Christmas and New Year's Eve peak travel, and `0` otherwise.
 4. **Headquarter (HQ) Hub Indicators:** To test whether an airline's headquarters infrastructure alters operational performance, we construct own-HQ indicators matching each carrier to its headquarters metropolitan region (`AA`: `DFW`/`DAL`; `DL`: `ATL`; `F9`: `DEN`; `UA`: `ORD`/`MDW`), and further disaggregate **Airport-Level HQ** (`ORD`, `DFW`, `ATL`, `DEN` only) versus **City-Level HQ** in our ground taxi ablation analysis.
 
-## Chronological Partitioning & Outcome Eligibility
+## 3 Chronological Partitioning & Outcome Eligibility
 
 All analytical modules enforce strict forward-in-time validation to prevent temporal data leakage prior to deploying operational forecasts for **December 2025**. Each module applies its own outcome eligibility rules—retaining all non-diverted flights for cancellation classification, while conditioning delay and surface taxi models on operated, non-canceled flights (`Cancelled == 0`)—and uses a chronological split tailored to its estimation objective:
 
@@ -417,7 +417,7 @@ c_other_pred <- sum(c_other$predicted * c_other$flights) / sum(c_other$flights)
 c_cor_de <- cor(c_tr$Distance, c_tr$CRSElapsedTime)
 ```
 
-## Exploratory Patterns of Flight Cancellations
+## 1 Exploratory Patterns of Flight Cancellations
 
 Using the cancellation-eligible training partition (`r format(c_eda_split[split == "train", flights], big.mark = ",")` non-diverted flights; overall cancellation rate `r c_pct(c_eda_split[split == "train", rate])`), daily cancellation rates stay near zero on most operating days but exhibit sharp, isolated disruption waves reaching 4%–6%.
 
@@ -450,7 +450,7 @@ kable(rbind(a1, a2), booktabs = TRUE, format.args = list(big.mark = ","),
       caption = "Training-Set Cancellation Rates by Airline and Holiday Window")
 ```
 
-## Binary Classification Modeling & Probability Calibration
+## 2 Binary Classification Modeling & Probability Calibration
 
 We model pre-departure cancellation probability via unpenalized binomial logistic regression:
 $$Y_i \mid \mathbf{x}_i \sim \operatorname{Bernoulli}(p_i), \qquad \log\!\left(\frac{p_i}{1 - p_i}\right) = \beta_0 + \sum_{j=1}^{K}\beta_j x_{ij}.$$
@@ -485,7 +485,7 @@ knitr::include_graphics(file.path(cancel_out, "06_test_daily.png"))
 
 Risk-decile calibration confirms systematic underestimation across bins. The five highest-disruption dates account for `r c_pct(c_top5_share)` of November cancellations, and underestimation persists on the remaining `r nrow(c_other)` days (`r c_pct(c_other_obs)` observed vs. `r c_pct(c_other_pred)` predicted). Notably, during the November 2025 federal government shutdown, the FAA imposed temporary 10% flight reductions across 40 major airports from November 7 to 17 due to ATC staffing constraints—an exogenous shock that schedule-only models cannot anticipate.
 
-## Relation with Factors & Operational Takeaways
+## 3 Relation with Factors & Operational Takeaways
 
 ```{r}
 #| label: cancel-or-plot
@@ -565,7 +565,7 @@ delay_test_scores <- rbindlist(lapply(names(delay_test_preds), function(t) {
 delay_contrasts <- delay_combine("_focus_contrasts.csv")
 ```
 
-## Pre-Departure Outcome Definitions, Predictors & Exploratory Patterns
+## 1 Pre-Departure Outcome Definitions, Predictors & Exploratory Patterns
 
 The response variables are signed departure delay (`DepDelay`) and arrival delay (`ArrDelay`), both measured in minutes, where positive values indicate lateness and negative values indicate early pushback or arrival. The analysis covers operated, non-diverted flights with valid delay records, retaining both early flights and extreme right-tail delays. Descriptive summaries use all 997,659 eligible training flights; predictive and explanatory models each use a fixed-seed sample of 100,000 training records, with 50,000 October 1–20 flights for model selection, 42,268 October 21–31 flights for conformal interval calibration, and 112,356 November 2025 flights for held-out testing.
 
@@ -605,7 +605,7 @@ Because the prediction setting targets pre-departure forecasting, candidate pred
 | Travel windows | Thanksgiving $\pm 3$ days; December 20–31 | Derived from `FlightDate`, including boundary dates |
 | Schedule & metadata | Scheduled elapsed time, distance, and airport elevations | Linear models omit elevation (collinear with airport fixed effects); forests retain it |
 
-## Time-Band Discovery, Model Selection & Conformal Uncertainty
+## 2 Time-Band Discovery, Model Selection & Conformal Uncertainty
 
 ```{r}
 #| label: delay-time-scatter
@@ -642,7 +642,7 @@ Origin/destination airports, airline, within-month period, and time bands use ca
 
 Individual 90% prediction intervals are constructed from the conditional 5th and 95th percentiles of the random forest with the lowest validation RMSE, followed by split-conformal expansion on the independent October 21–31 calibration set ($42{,}268$ flights). Because these intervals come from a quantile forest rather than the linear point model, they need not be centered on $\widehat Y_k$.
 
-## Held-Out Test Evaluation (November 2025)
+## 3 Held-Out Test Evaluation (November 2025)
 
 The frozen models are evaluated out-of-time on all $112{,}356$ eligible November 2025 flights. Letting $e_i = \widehat y_i - y_i$, point accuracy and systematic bias are measured by:
 $$
@@ -674,7 +674,7 @@ delay_tab(d_al_test[, .(Outcome, Airline = airline, N = n, RMSE, MAE, Bias = bia
 
 Mean prediction biases are $-4.51\text{ min}$ (departure) and $-5.36\text{ min}$ (arrival), indicating systematic underprediction in November. Nominal 90% conformal intervals cover $87.46\%$ and $86.93\%$ of outcomes with wide average widths ($73.01$ and $87.10\text{ min}$). At the carrier level, F9 exhibits substantially higher error (departure RMSE $71.50\text{ min}$, MAE $34.38\text{ min}$), confirming that aggregate metrics mask substantial carrier heterogeneity.
 
-## Adjusted Associations: Headquarter Hubs, Schedules & Calendar Effects
+## 4 Adjusted Associations: Headquarter Hubs, Schedules & Calendar Effects
 
 Explanatory regressions on 100,000 training flights control jointly for airline, origin and destination airports, categorical year and month, weekend, within-month period, both scheduled time bands, scheduled elapsed time, distance, holiday windows, and airline-specific HQ interactions. Standard errors are clustered across 274 flight dates, with pointwise 95% intervals based on $t_{273}$. For each outcome, 8 HQ terms and 17 airline/calendar/time contrasts form a 25-test family evaluated using Benjamini–Hochberg (BH) adjusted $q < 0.05$.
 
@@ -707,7 +707,7 @@ Overall, statistical evidence, effect size, and predictive contribution answer d
 
 # Role of Taxi-Out and Taxi-In in Departure and Arrival Delays
 
-## Surface Taxi Distributions & Delay Correlations
+## 1 Surface Taxi Distributions & Delay Correlations
 ```{r}
 #| label: taxi_setup
 #| include: false
@@ -843,7 +843,7 @@ ggplot(cor_plot_dt, aes(x = Predictor, y = Correlation, fill = Bar_Category)) +
 
 Taxi metrics are nearly independent of `DepDelay` ($r = 0.010\text{--}0.042$) but positively correlated with `ArrDelay` ($r = 0.104\text{--}0.231$), with `ExcessTaxiOut` ($r = 0.200$, $R^2 = 4.00\%$) explaining nearly three times as much variance as `ExcessTaxiIn` ($r = 0.116$, $R^2 = 1.35\%$) and `ExcessTotalTaxi` reaching $r = 0.231$ ($R^2 = 5.34\%$).
 
-## Baseline Pass-Through Modeling & Significance
+## 2 Baseline Pass-Through Modeling & Significance
 
 ```{r}
 #| label: baseline-models-fit
@@ -1035,7 +1035,7 @@ kable(core_sig_tbl, caption = "Significance of Core Piecewise Slopes & DepDelay 
 
 The **Hybrid (Piecewise OLS + LightGBM Residuals)** model achieves the lowest test error ($\text{RMSE} = 8.52\text{ min}$, $\text{MAE} = 6.14\text{ min}$, 90% interval $\pm 16.6\text{ min}$, coverage $94.6\%$), outperforming standalone OLS ($\text{RMSE} = 9.16\text{ min}$) and LightGBM ($\text{RMSE} = 11.28\text{ min}$). All piecewise taxi slopes and `DepDelay` are statistically significant ($p < 0.0001$), alongside joint $F$-tests for carrier (`Reporting_Airline`, $F = 117.07$), day-of-week ($F = 53.01$), and departure hour ($F = 213.91$, all $p < 10^{-4}$), confirming threshold acceleration above $+15\text{ min}$ `ExcessTaxiOut` ($+1.040\text{ min/min}$) and $+10\text{ min}$ `ExcessTaxiIn` ($+0.983\text{ min/min}$).
 
-## Headquarter (HQ) Hub Operations & Granularity Ablation
+## 3 Headquarter (HQ) Hub Operations & Granularity Ablation
 
 ```{r}
 #| label: hq-plots
