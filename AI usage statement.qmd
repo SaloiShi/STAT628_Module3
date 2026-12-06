@@ -24,6 +24,20 @@ execute:
 * **Initial Prompt:** Help me summarize these model outputs and explain the main findings for my delay report.
 * **Responsibility:**  I checked the written results against the output tables, including coefficient directions, RMSE, MAE, interval coverage, and BH-adjusted q-values, and selected the findings included in the report.
 
+### Case 2: Learning to Run the Shiny Application
+
+* **Tool & Version: OpenAI Codex (desktop app)
+* **Description:** Used for step-by-step guidance on running the Shiny application locally, including installing required packages, locating application files, starting the app, and troubleshooting errors.
+* **Initial Prompt:** Show me how to run our Shiny application locally in RStudio.
+* **Responsibility:**  I followed the instructions in my local R environment and tested the application’s inputs and displayed predictions.
+
+### Case 3: Exploring Alternative Models for Comparison
+* **Tool & Version: OpenAI Codex (desktop app)
+* **Description:** Used to suggest suitable alternatives to linear regression for predicting departure and arrival delays and explain their strengths and limitations. These suggestions informed the choice of candidate models for comparison.
+* **Initial Prompt:** Besides linear regression, suggest several suitable models that I could compare for predicting flight delays.
+* **Responsibility:**  I considered the suggestions in relation to our data and project objectives and evaluated the selected candidates using validation-set performance.
+
+
 
 # Liya Shi 
 ### Case 1: Debugging Git Workflow & Quarto/LaTeX Compilation
