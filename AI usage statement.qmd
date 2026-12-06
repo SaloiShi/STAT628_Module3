@@ -49,3 +49,24 @@ execute:
 
 
 # Wanyun Si
+
+### Case 1: Data Cleaning and Debugging
+
+* **Tool & Version:** OpenAI ChatGPT and Codex desktop app (GPT-6.1 Sol).
+* **Description:** Used to help develop and debug R code for combining monthly flight data, applying the agreed data scope, converting local times to UTC with time-zone and daylight-saving adjustments, checking overnight flights and time inconsistencies, and preparing the cleaned dataset. AI also helped explain the derived variables and verification flags.
+* **Initial Prompt:** Review my data-cleaning code and help me check the time-zone conversions, overnight flights, and verification flags. Explain how questionable records should be handled before modeling.
+* **Responsibility:** I ran the code locally, inspected the cleaned data and flagged records, and reviewed the proposed changes before sharing the dataset with my teammates.
+
+### Case 2: Flight Cancellation Modeling and Interpretation
+
+* **Tool & Version:** OpenAI ChatGPT and Codex desktop app (GPT-6.1 Sol).
+* **Description:** Used to discuss predictor construction and selection, develop and debug logistic regression code, and interpret coefficients, odds ratios, ROC/PR curves, and validation/test results. AI also helped explore possible explanations for underprediction in November 2025, including the government shutdown and FAA flight restrictions, and clarify that their causal contribution was not separately estimated.
+* **Initial Prompt:** Help me improve the flight cancellation analysis using the cleaned data. Explain the predictors, model coefficients, and validation/test results, and help me discuss the model's underprediction and limitations.
+* **Responsibility:** I ran the models locally, compared the proposed interpretations with the R outputs, and made the final decisions about the variables, results, and limitations included in my cancellation analysis.
+
+### Case 3: Report Organization and Presentation Preparation
+
+* **Tool & Version:** OpenAI ChatGPT and Codex desktop app (GPT-6.1 Sol), Google Gemini (Gemini 4 Neon, Web)
+* **Description:** Used to reorganize and refine the cancellation report, improve English clarity, troubleshoot R Markdown/PDF formatting, and condense the analysis into presentation slides and speaking notes. AI also helped locate and check FAA announcements used to provide context for November 2025 cancellations.
+* **Initial Prompt:** Help me make the cancellation report easier to follow and turn the main findings into concise slides and speaking notes. Keep the important results and explain the limitations clearly.
+* **Responsibility:** I reviewed and revised the suggested wording, checked the reported results against my analysis outputs, and selected the content for my report and slides. I retained responsibility for the final interpretation and presentation.
